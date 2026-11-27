@@ -3,6 +3,7 @@ import { GROUPS, COLORS, COLOR_NAMES, ASSIGNMENTS, STARS, holderOf, roundsFor, L
 const $ = id => document.getElementById(id);
 let currentGroup = 'A';
 let currentPerson = 'A1';
+let rooms3d = null;
 const found = Object.fromEntries(GROUPS.map(g => [g, new Set()]));
 const collected = new Set();
 const exchangePhase = new Map();
@@ -10,7 +11,7 @@ const TASK = '互相介绍名字，并分享一个让你想到圣诞的词。';
 const pieceMarkup = id => `<span class="piece" style="--piece-color:${COLORS[GROUPS.indexOf(id[0])]}">${id}</span>`;
 
 function renderGroupPickers() {
-  for (const target of ['reg-groups', 'search-groups']) {
+  for (const target of ['reg-groups', 'dark-groups', 'search-groups']) {
     $(target).replaceChildren(...GROUPS.map((g, i) => {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = `${g} 组 · ${COLOR_NAMES[i]}`;
@@ -47,6 +48,13 @@ function renderRounds() {
     + (capacity === 2 ? '。推荐方案，每轮约 5 分钟（含换场），需实测。' : '。轮次仅作示意，时间与场地承载需重新测试。');
 }
 $('capacity').addEventListener('change', renderRounds);
+function pickStar(group,number) {
+  const groupIndex=GROUPS.indexOf(currentGroup);
+  if(group!==currentGroup){$('star-message').textContent=`这是 ${group} 组的星星，留给他们。请继续寻找 ${currentGroup} 组${COLOR_NAMES[groupIndex]}色星星。`;return;}
+  if(found[group].has(number))return;
+  found[group].add(number);
+  renderStars(`已展开 ${group}${number} 的线索：寻找 ${holderOf(`${group}${number}`).id}。纸条留到 Search & Light 使用。`);
+}
 function renderStars(message = '') {
   const groupIndex = GROUPS.indexOf(currentGroup);
   $('star-instruction').textContent = `你是 ${currentGroup} 组 / 寻找 7 颗${COLOR_NAMES[groupIndex]}色星星`;
@@ -58,12 +66,7 @@ function renderStars(message = '') {
     button.innerHTML = `${selected ? '✓' : '★'}<small>${group}${number}</small>`;
     button.disabled = selected;
     button.setAttribute('aria-label', `${COLOR_NAMES[gIndex]}色 ${group}${number} 星星${selected ? '，已找到' : ''}`);
-    button.addEventListener('click', () => {
-      if (group !== currentGroup) { $('star-message').textContent = `这是 ${group} 组的星星，留给他们。请继续寻找 ${currentGroup} 组${COLOR_NAMES[groupIndex]}色星星。`; return; }
-      found[group].add(number);
-      const holder = holderOf(`${group}${number}`);
-      renderStars(`已展开 ${group}${number} 的线索：寻找 ${holder.id}。纸条留到 Search & Light 使用。`);
-    });
+    button.addEventListener('click', () => pickStar(group,number));
     return button;
   }));
   const count = found[currentGroup].size;
@@ -71,6 +74,7 @@ function renderStars(message = '') {
   $('star-progress').value = count;
   $('star-message').textContent = count === 7 ? '7 张线索已找齐！带着纸条进入最后一关；现在还不交换拼图。' : (message || '点选本组星星，展开对应的人物线索。');
   $('clues').innerHTML = [...found[currentGroup]].sort((a,b) => a - b).map(n => `<div class="clue-card"><b>${currentGroup}${n}：寻找 ${holderOf(`${currentGroup}${n}`).id}</b><p>示范任务：${TASK}</p><p>完成后领取 ${currentGroup}${n} 拼图。</p></div>`).join('');
+  rooms3d?.dark?.update(currentGroup,found[currentGroup]);
 }
 $('reset-stars').addEventListener('click', () => { found[currentGroup].clear(); renderStars(); });
 
@@ -88,6 +92,7 @@ function drawLost() {
   $('lost-room').setAttribute('aria-label', `Lost 第 ${lostStep + 1} 步：${step.title}。持笔者 ${step.holder} 号，引导者 ${step.guide} 号。看得见：${step.visible.join('、')} 号；其他角色蒙眼。`);
   $('lost-counter').textContent = `${lostStep + 1} / ${LOST_STEPS.length}`;
   $('lost-step-title').textContent = step.title; $('lost-step-text').textContent = step.text;
+  rooms3d?.lost?.update(lostStep);
   $('lost-prev').disabled = lostStep === 0; $('lost-next').disabled = lostStep === LOST_STEPS.length - 1;
   $('step-dots').replaceChildren(...LOST_STEPS.map((s, i) => {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = String(i + 1);
@@ -150,3 +155,21 @@ $('complete-group').addEventListener('click', () => { for(let i=1;i<=7;i++) coll
 $('complete-all').addEventListener('click', () => { ASSIGNMENTS.forEach(p => collected.add(p.id)); renderPuzzle(); renderSearchSelect(); renderExchange(); });
 $('reset-puzzle').addEventListener('click', () => { collected.clear(); exchangePhase.clear(); renderPuzzle(); renderSearchSelect(); renderExchange(); });
 selectGroup('A'); renderRounds(); drawLost();
+
+function sceneMode(prefix,mode) {
+  const canvas=$(prefix+'-3d'); const diagram=prefix==='dark'?$('dark-2d'):$('lost-room');
+  canvas.hidden=mode!=='3d';diagram.toggleAttribute('hidden',mode!=='2d');
+  document.querySelectorAll(`[data-view="${prefix}"]`).forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.mode===mode)));
+  if(mode==='3d'){rooms3d?.[prefix]?.resize();rooms3d?.[prefix]?.invalidate();}
+}
+document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>sceneMode(button.dataset.view,button.dataset.mode)));
+import('./scene3d.mjs').then(({createRooms})=>{
+  rooms3d=createRooms(pickStar,prefix=>{
+    $(prefix+'-scene').querySelector('.scene-loading')?.remove();sceneMode(prefix,'3d');
+  },prefix=>{
+    sceneMode(prefix,'2d');const button=document.querySelector(`[data-view="${prefix}"][data-mode="3d"]`);button.disabled=true;button.textContent='此设备使用简图';
+  });
+  rooms3d.dark?.update(currentGroup,found[currentGroup]);rooms3d.lost?.update(lostStep,false);
+}).catch(()=>{
+  for(const prefix of ['dark','lost']){sceneMode(prefix,'2d');const button=document.querySelector(`[data-view="${prefix}"][data-mode="3d"]`);button.disabled=true;button.textContent='此设备使用简图';}
+});
