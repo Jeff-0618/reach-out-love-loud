@@ -1,0 +1,6 @@
+{
+  "name": "reach-out-love-loud",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test model.test.mjs"}
+}
