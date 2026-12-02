@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 dev/server.log
 dev/server.err.log
 .env*

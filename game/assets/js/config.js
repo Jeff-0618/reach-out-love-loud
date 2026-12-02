@@ -1,4 +1,4 @@
-﻿// Public client configuration for the /game module.
+// Public client configuration for the /game module.
 //
 // Both values below are PUBLIC by design (Supabase "anon"/"publishable" key). Real protection is in the
 // database: tables are not exposed and every RPC checks a player join-token or an admin session itself.
