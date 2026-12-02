@@ -8,16 +8,20 @@ const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
 export class PaintingStage {
   /** @param {HTMLCanvasElement} canvas  @param {HTMLImageElement} image */
-  constructor(canvas, image) {
+  /** @param {{feather?:boolean, maxW?:number}} [opt]  feather: soft edge (portrait painting melting into the night);
+   *  maxW: cap the working resolution so weak projector laptops stay smooth. */
+  constructor(canvas, image, opt = {}) {
     this.canvas = canvas; this.ctx = canvas.getContext('2d');
     this.img = image;
-    this.W = canvas.width = image.naturalWidth;
-    this.H = canvas.height = image.naturalHeight;
+    const k = Math.min(1, (opt.maxW ?? 2560) / image.naturalWidth);
+    this.W = canvas.width = Math.round(image.naturalWidth * k);
+    this.H = canvas.height = Math.round(image.naturalHeight * k);
     this.color = mk(this.W, this.H);
-    this.color.getContext('2d').drawImage(image, 0, 0);
+    const cx = this.color.getContext('2d'); cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high';
+    cx.drawImage(image, 0, 0, this.W, this.H);
     this.tmp = mk(this.W, this.H); this.tctx = this.tmp.getContext('2d');
     this.dim = this._makeDim();
-    this.feather = this._makeFeather();
+    this.feather = opt.feather === false ? null : this._makeFeather();
     this.model = null; this.maskCanvas = null; this.maskBuf = null; this.maskImg = null;
   }
 
@@ -102,8 +106,10 @@ export class PaintingStage {
       grd.addColorStop(1, 'rgba(240,184,110,0)');
       ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
     }
-    ctx.globalCompositeOperation = 'destination-in';
-    ctx.drawImage(this.feather, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
+    if (this.feather) {
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(this.feather, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+    }
   }
 }

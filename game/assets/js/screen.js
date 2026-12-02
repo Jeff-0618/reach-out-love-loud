@@ -7,6 +7,7 @@ import { PaintingStage } from './painting.js';
 import { Sky } from './sky.js';
 import { GameAudio } from './audio.js';
 import { easeOutCubic, easeInOutSine } from './painting-model.mjs';
+import { currentArtwork } from './artwork.js';
 
 const qs = new URLSearchParams(location.search);
 const EVENT = (qs.get('e') || CONFIG.defaultEvent || 'demo').toLowerCase();
@@ -55,19 +56,36 @@ const motes = Array.from({ length: 26 }, () => ({ x: Math.random() * 1920, y: Ma
 
 const sky = new Sky($('#sky'), { reduced: calm });
 const fx = $('#fx').getContext('2d');
-const PAINT = { left: 661, top: 70, w: 598, h: 940 };
+// ------------------------------------------------------------ artwork layout (stage = 1920x1080)
+const ART = currentArtwork();
+const FULL = ART.layout === 'full';
+const PAINT = (() => {
+  const aspect = ART.width / ART.height;
+  if (FULL) {                                                   // cover the whole stage, never stretched (tiny crop at the edges)
+    const h = Math.max(1080, 1920 / aspect), w = h * aspect;
+    return { left: (1920 - w) / 2, top: (1080 - h) / 2, w, h };
+  }
+  const h = 940; return { left: (1920 - h * aspect) / 2, top: 70, w: h * aspect, h };
+})();
+{
+  const el = $('#painting');
+  Object.assign(el.style, { left: PAINT.left + 'px', top: PAINT.top + 'px', width: PAINT.w + 'px', height: PAINT.h + 'px' });
+  document.body.classList.add('art-' + ART.layout);
+  const credit = $('#credit');
+  if (ART.credit) credit.innerHTML = ART.credit; else credit.hidden = true;
+}
 
 // ------------------------------------------------------------ painting load
 const img = new Image();
 img.decoding = 'async';
 img.onload = () => {
-  stage = new PaintingStage($('#painting'), img);
+  stage = new PaintingStage($('#painting'), img, { feather: !FULL, maxW: 2560 });
   // NOTE: must NOT rebuild `anims` here - the first server state may already have been applied (instant restore on reload).
   if (pieceInfo.length) stage.setSeeds(pieceInfo.map((p) => ({ x: p.x, y: p.y })));
   needsPaint = true;
 };
 img.onerror = () => showBanner('画作图片载入失败，请刷新页面。');
-img.src = '/game/assets/img/van-loo-1751-adoration-of-the-angels.jpg';
+img.src = ART.src;
 
 let needsPaint = true;
 
@@ -287,7 +305,9 @@ function frame(now) {
   $('#explain').classList.toggle('show', finale.shown && tt > (calm ? 500 : 3200));
 
   // sky: ~30fps (1fps when calm, plus redraw on change)
-  const skyEvery = calm ? 1000 : 33;
+  // full-bleed painting hides the sky: the completion swell is a warm glow over the painting instead
+  if (FULL && lift !== lastLift) $('#glow').style.opacity = (0.7 * lift).toFixed(3);
+  const skyEvery = FULL ? 2000 : calm ? 1000 : 33;
   if (now - lastSky > skyEvery || skyDirty || lift !== lastLift) {
     lastLift = lift;
     sky.reduced = calm;

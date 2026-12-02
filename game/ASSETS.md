@@ -15,6 +15,22 @@
   A larger photograph exists on Commons (`Amiens, musée de Picardie, Nativité ou Adoration des anges (1750-1751) par Carle van Loo 01.jpg`,
   2158 × 2864, CC BY-SA 4.0 by "Bycro"); it appears to be a different painting/version in Amiens — **not verified to be the same composition**, so it is not used.
 
+## Active painting: "nativity" (supplied by the organiser, 2026-12-02)
+* **File**: `assets/img/nativity-night-original-1920.jpg` (as supplied, 1920 × 1076, 409,774 bytes) and
+  `assets/img/nativity-night-2560.jpg` (what the screen loads: Lanczos up-scale to 2560 × 1435, gentle two-pass detail recovery,
+  very fine luminance grain so brush strokes stay crisp when projected large; checked side-by-side against plain bicubic).
+* **Source / artist / licence: NOT confirmed.** The picture looks like a modern oil-style (possibly AI-generated) illustration;
+  no reverse-image search was possible and web searches found no matching original or higher-resolution copy.
+  Before a public event, confirm where it came from and that its terms allow public display, then put the credit in
+  `assets/js/artwork.js` (`credit`). While `credit` is empty no credit line is shown on the screen.
+* **Resolution**: native 1920 wide = exactly 1:1 on a 1080p screen. On 4K it is shown ~1.5-2x; a larger original (from wherever it was
+  obtained) would look better there.
+* Switch painting any time: `config.js` -> `artwork: 'nativity' | 'vanloo'`, or add `?art=vanloo` to the screen URL.
+  After switching, click "拼图位置对齐当前画作" in the admin (Setup tab) so the glowing spots match the picture.
+* The earlier painting below (Van Loo, public domain) is still included and selectable.
+
+## Previous painting: Van Loo 1751
+
 ## Libraries (vendored in `assets/js/vendor/`, no CDN)
 | Library | Version | Licence | Use |
 | --- | --- | --- | --- |

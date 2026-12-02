@@ -321,6 +321,7 @@ describe('authorisation', () => {
       ['game_admin_screen', { p_event: 'demo', p_action: 'banner', p_payload: { text: 'hi' } }],
       ['game_admin_group_update', { p_event: 'demo', p_group_id: 'A', p_name: 'x', p_color: '#112233' }],
       ['game_admin_snapshot', { p_event: 'demo' }],
+      ['game_admin_set_positions', { p_event: 'demo', p_positions: [{ x: 0.5, y: 0.5 }] }],
       ['game_admin_restore', { p_event: 'demo', p_snapshot_id: 1, p_confirm: 'RESTORE' }],
     ];
     const bad = [players[0].join_token, 'a'.repeat(64), '', null, 'short'];
@@ -589,6 +590,33 @@ describe('host console: manual intervention', () => {
     assert.equal((await h.rpc('game_claim', { p_join_token: rightPlayer(third).join_token, p_code: third.qr_token, p_request_id: rid(), p_generation: gen })).outcome, 'success');
     assert.equal((await h.rpc('game_admin_restore', { p_token: h.adminToken, p_event: 'demo', p_snapshot_id: 999999, p_confirm: 'RESTORE' })).error, 'NO_SNAPSHOT');
     assert.ok(players.length === 5);
+    await h.close();
+  });
+
+  test('set_positions: moves piece seeds for a different painting without touching tokens or progress', async () => {
+    const { h, pieces, claim, rightPlayer } = await setup();
+    await h.start();
+    await claim(rightPlayer(pieces[0]), pieces[0]);
+    const before = await h.overview();
+    const pos = [0.51, 0.12, 0.22, 0.52, 0.46, 0.7, 0.64, 0.44, 0.86, 0.5];
+    const wanted = Array.from({ length: 5 }, (_, i) => ({ x: pos[i * 2], y: pos[i * 2 + 1] }));
+    const st = await h.rpc('game_admin_set_positions', { p_token: h.adminToken, p_event: 'demo', p_positions: wanted });
+    assert.equal(st.ok, true);
+    assert.equal(st.claimed, 1, 'progress untouched');
+    const after = await h.overview();
+    for (let i = 0; i < 5; i++) {
+      const p = after.pieces.find((x) => x.no === i + 1);
+      assert.equal(Number(p.x), wanted[i].x); assert.equal(Number(p.y), wanted[i].y);
+    }
+    assert.deepEqual(after.pieces.map((p) => p.qr_token), before.pieces.map((p) => p.qr_token), 'QR tokens unchanged');
+    assert.deepEqual(after.participants.map((p) => p.join_token), before.participants.map((p) => p.join_token), 'join links unchanged');
+    assert.equal(after.validation.ok, true);
+    // validation
+    const bad = (positions) => h.rpc('game_admin_set_positions', { p_token: h.adminToken, p_event: 'demo', p_positions: positions });
+    assert.equal((await bad(wanted.slice(0, 3))).error, 'BAD_POSITIONS');
+    assert.equal((await bad(wanted.map((p, i) => (i === 2 ? { x: 1.5, y: 0.2 } : p)))).error, 'BAD_POSITIONS');
+    assert.equal((await bad(wanted.map((p, i) => (i === 1 ? { x: 0.3 } : p)))).error, 'BAD_POSITIONS');
+    assert.ok(after.audit.some((a) => a.action === 'set_positions'));
     await h.close();
   });
 

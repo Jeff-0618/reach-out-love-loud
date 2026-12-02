@@ -3,6 +3,9 @@
 import { api, NetworkError } from './api.js';
 import { qrSvg, pieceQrUrl, joinUrl, prettyShort } from './qr.js';
 import { layoutSeeds } from './layout.mjs';
+import { currentArtwork, artAspect } from './artwork.js';
+
+const ART = currentArtwork();        // the painting the big screen shows (config.js -> artwork)
 
 const $ = (s, r = document) => r.querySelector(s);
 const root = $('#root');
@@ -148,7 +151,14 @@ async function doReset() {
 async function doInitDemo() {
   if (!await confirmWord('重新初始化 5 人 Demo', '将重新生成全部玩家加入链接与二维码（已印出的旧卡片会失效），并清空扫描记录。', 'INIT')) return;
   event = 'demo'; set(SS + '.event', event);
-  guard(() => api.admin.initDemo(token, '', 'INIT'), 'Demo 已重新初始化');
+  const r = await guard(() => api.admin.initDemo(token, '', 'INIT'), 'Demo 已重新初始化');
+  if (r && r.ok !== false) await guard(() => api.admin.setPositions(token, 'demo', ART.demoSeeds));   // glow spots follow the active painting
+}
+/** Move every piece's glowing seed to suit the active painting (links, QR codes and progress stay as they are). */
+async function syncPositions() {
+  const n = ov.pieces.length;
+  const positions = event === 'demo' && ART.demoSeeds.length === n ? ART.demoSeeds : layoutSeeds(n, 'formal', artAspect(ART));
+  guard(() => api.admin.setPositions(token, event, positions), '拼图位置已同步到当前画作');
 }
 async function doInitFormal() {
   const groupsN = Number($('#f-groups').value), per = Number($('#f-per').value);
@@ -171,7 +181,7 @@ async function doInitFormal() {
   if (!await confirmWord(`初始化正式模式（${groups.length} 组 ${n} 人）`, '将创建/覆盖「formal」活动：重新生成全部玩家加入链接、二维码和拼图归属，并清空其扫描记录。', 'INIT')) return;
   event = 'formal'; set(SS + '.event', event);
   const seed = $('#f-seed').value.trim();
-  guard(() => api.admin.initFormal(token, groups, roster, layoutSeeds(n, seed || 'formal'), seed, 'INIT', $('#f-name').value.trim() || 'Formal Event'), `正式模式已初始化：${n} 人`);
+  guard(() => api.admin.initFormal(token, groups, roster, layoutSeeds(n, seed || 'formal', artAspect(ART)), seed, 'INIT', $('#f-name').value.trim() || 'Formal Event'), `正式模式已初始化：${n} 人`);
 }
 
 function defaultClaimer(no) {
@@ -291,8 +301,8 @@ function tabMap() {
         <button class="chip-btn" data-act="regenqr" data-no="${sel.no}">🔄 重新生成二维码</button></div>
       <p class="hint" style="margin-top:12px">「手动点亮」适合：玩家说扫了但屏幕没出东西、持有人缺席、手机坏了。「重新生成二维码」会让旧卡片和旧短代码立刻失效。</p></div>`;
   }
-  return `<div class="mapwrap"><section class="card"><div class="eyebrow">画作上的拼图位置</div>
-      <div class="map"><img src="/game/assets/img/van-loo-1751-adoration-of-the-angels.jpg" alt="画作">${dots}</div>
+  return `<div class="mapwrap ${ART.layout === 'full' ? 'wide' : ''}"><section class="card"><div class="eyebrow">画作上的拼图位置</div>
+      <div class="map" style="aspect-ratio:${ART.width} / ${ART.height}"><img src="${esc(ART.src)}" alt="画作">${dots}</div>
       <div class="legend"><span><i class="lit"></i>已点亮</span><span><i></i>未领取</span><span>「手」= 主持人手动点亮</span></div></section>
     <section class="card">${detail}
       <div class="eyebrow" style="margin-top:20px">全部拼图</div>
@@ -380,7 +390,8 @@ function tabSetup() {
     <section class="card"><div class="eyebrow">组别外观</div><div class="scroll-x"><table><thead><tr><th>组</th><th>名称</th><th>颜色</th><th></th></tr></thead><tbody>${groups}</tbody></table></div>
       <p class="hint">改名/改色会同步到大荧幕和玩家手机。</p></section>
     <section class="card"><div class="eyebrow">初始化 / 模式</div>
-      <div class="row"><button class="btn danger" data-do="initdemo">重新初始化 5 人 Demo…</button></div>
+      <div class="row"><button class="btn danger" data-do="initdemo">重新初始化 5 人 Demo…</button><button class="btn" data-do="syncpos">🎨 拼图位置对齐当前画作</button></div>
+      <p class="hint">换了画作后点「对齐」：只移动画上的发光位置，玩家链接、二维码和进度都不变。</p>
       <details style="margin-top:12px"><summary>切换到正式模式（可调整组数与人数）</summary>
         <div class="stack" style="margin-top:10px">
           <div class="row"><label class="small">组数 <input id="f-groups" class="inline-input" style="width:70px" type="number" min="2" max="26" value="9"></label>
@@ -463,6 +474,7 @@ async function doAction(a) {
   if (a === 'initdemo') return doInitDemo();
   if (a === 'initformal') return doInitFormal();
   if (a === 'cards') return openCards();
+  if (a === 'syncpos') return syncPositions();
   if (a === 'replay') return screenCmd('replay', {}, '大荧幕开始重播');
   if (a === 'preview-off') return screenCmd('preview', { on: false }, '已关闭预览');
   if (a === 'snapshot') return guard(() => api.admin.snapshot(token, event, '手动快照'), '快照已保存');

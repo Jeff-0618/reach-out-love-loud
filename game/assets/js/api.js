@@ -67,6 +67,7 @@ export const api = {
     groupUpdate: (t, event, id, name, color) => rpc('game_admin_group_update', { p_token: t, p_event: event, p_group_id: id, p_name: name, p_color: color }),
     snapshot: (t, event, reason) => rpc('game_admin_snapshot', { p_token: t, p_event: event, p_reason: reason || 'manual' }),
     restore: (t, event, id, confirm) => rpc('game_admin_restore', { p_token: t, p_event: event, p_snapshot_id: id, p_confirm: confirm }),
+    setPositions: (t, event, positions) => rpc('game_admin_set_positions', { p_token: t, p_event: event, p_positions: positions }),
     changePasscode: (t, oldPass, newPass) => rpc('game_admin_change_passcode', { p_token: t, p_old: oldPass, p_new: newPass }),
     initDemo: (t, seed, confirm) => rpc('game_admin_init_demo', { p_token: t, p_seed: seed || '', p_confirm: confirm }),
     initFormal: (t, groups, roster, positions, seed, confirm, name) =>

@@ -1273,6 +1273,35 @@ begin
   return game.state_json(v_event);
 end $$;
 
+-- Move the glowing "seed" of every piece to match the active painting (positions[i] -> piece_no i+1).
+-- Does NOT touch tokens, QR codes, groups or progress, so cards/links already handed out stay valid.
+create or replace function public.game_admin_set_positions(p_token text, p_event text, p_positions jsonb) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_event uuid; v_n int; v_i int; v_x numeric; v_y numeric;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  select count(*) into v_n from game.puzzle_pieces where event_id = v_event;
+  if p_positions is null or jsonb_typeof(p_positions) <> 'array' or jsonb_array_length(p_positions) <> v_n then
+    return jsonb_build_object('ok', false, 'error', 'BAD_POSITIONS');
+  end if;
+  for v_i in 0 .. v_n - 1 loop
+    v_x := (p_positions -> v_i ->> 'x')::numeric; v_y := (p_positions -> v_i ->> 'y')::numeric;
+    if v_x is null or v_y is null or v_x not between 0 and 1 or v_y not between 0 and 1 then
+      return jsonb_build_object('ok', false, 'error', 'BAD_POSITIONS');
+    end if;
+  end loop;
+  for v_i in 0 .. v_n - 1 loop
+    update game.puzzle_pieces
+       set position = jsonb_build_object('x', (p_positions -> v_i ->> 'x')::numeric, 'y', (p_positions -> v_i ->> 'y')::numeric)
+     where event_id = v_event and piece_no = v_i + 1;
+  end loop;
+  perform game.audit(v_event, 'set_positions', jsonb_build_object('pieces', v_n));
+  perform game.bump(v_event);
+  return game.state_json(v_event);
+end $$;
+
 -- Change the admin passcode from the console (needs the current passcode; signs every admin session out).
 create or replace function public.game_admin_change_passcode(p_token text, p_old text, p_new text) returns jsonb
 language plpgsql security definer set search_path = '' as $$

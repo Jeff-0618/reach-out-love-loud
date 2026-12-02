@@ -13,6 +13,18 @@ body.idle { cursor: none; }
 #painting { position: absolute; left: 661px; top: 70px; width: 598px; height: 940px; display: block; }
 #fx { position: absolute; inset: 0; width: 1920px; height: 1080px; pointer-events: none; }
 
+/* full-bleed (16:9) painting: soft dark scrims keep the overlaid text readable, a warm glow swells at completion */
+#glow, #scrim { position: absolute; inset: 0; display: none; pointer-events: none; }
+body.art-full #glow { display: block; opacity: 0; mix-blend-mode: screen;
+  background: radial-gradient(60% 70% at 50% 62%, rgba(255,205,140,.55), rgba(255,205,140,0) 70%); }
+body.art-full #scrim { display: block;
+  background:
+    linear-gradient(90deg, rgba(8,12,20,.66) 0%, rgba(8,12,20,.38) 20%, rgba(8,12,20,0) 40%),
+    linear-gradient(0deg, rgba(8,12,20,.72) 0%, rgba(8,12,20,.0) 36%),
+    linear-gradient(180deg, rgba(8,12,20,.55) 0%, rgba(8,12,20,0) 26%),
+    linear-gradient(270deg, rgba(8,12,20,.42) 0%, rgba(8,12,20,0) 28%); }
+body.art-full #credit { opacity: .5; text-shadow: 0 0 8px rgba(8,12,20,.9); }
+
 #title { position: absolute; left: 110px; top: 92px; }
 #title h1 { margin: 0; font-size: 68px; font-weight: 300; letter-spacing: .2em; color: var(--white); text-shadow: 0 0 40px rgba(235,199,139,.25); }
 #title .sub { margin: 14px 0 0 4px; font-size: 15px; letter-spacing: .42em; color: var(--gold); opacity: .8; }
