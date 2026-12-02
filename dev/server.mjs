@@ -77,6 +77,13 @@ const server = http.createServer(async (req, res) => {
 
     // ---- static files, cleanUrls style
     let p = decodeURIComponent(url.pathname);
+    if (p === '/game/assets/js/config.js' && process.env.DEV_REAL_BACKEND !== '1') {
+      // the dev server always talks to its own in-process Postgres, never to the live Supabase project
+      const real = await readFile(path.join(root, 'game/assets/js/config.js'), 'utf8');
+      const art = (real.match(/artwork:\s*'(\w+)'/) || [])[1] || 'vanloo';
+      res.writeHead(200, { 'Content-Type': MIME['.js'], 'Cache-Control': 'no-store' });
+      return res.end(`export const CONFIG = { supabaseUrl: '', supabaseKey: '', defaultEvent: 'demo', artwork: '${art}' };\n`);
+    }
     if (p.includes('..') || p.startsWith('/dev/') || p.startsWith('/supabase/') || p.startsWith('/tests/') || p.includes('node_modules') || p.startsWith('/.git')) {
       res.writeHead(404); return res.end('not found');
     }

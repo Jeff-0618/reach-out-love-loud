@@ -20,6 +20,7 @@ export class PaintingStage {
     const cx = this.color.getContext('2d'); cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high';
     cx.drawImage(image, 0, 0, this.W, this.H);
     this.tmp = mk(this.W, this.H); this.tctx = this.tmp.getContext('2d');
+    this.dimK = opt.dim ?? 0.27;                 // overall darkness of the "unlit" state (dark paintings need a higher value)
     this.dim = this._makeDim();
     this.feather = opt.feather === false ? null : this._makeFeather();
     this.model = null; this.maskCanvas = null; this.maskBuf = null; this.maskImg = null;
@@ -38,7 +39,7 @@ export class PaintingStage {
     for (let i = 0; i < s.length; i += 4) {
       const r = s[i] * 0.45 + b[i] * 0.55, g = s[i + 1] * 0.45 + b[i + 1] * 0.55, bl = s[i + 2] * 0.45 + b[i + 2] * 0.55;
       const lum = 0.299 * r + 0.587 * g + 0.114 * bl;
-      const k = 0.27;                                         // overall darkness
+      const k = this.dimK;                                    // overall darkness
       s[i]     = (lum * 0.84 + r * 0.16) * k + 5;
       s[i + 1] = (lum * 0.84 + g * 0.16) * k + 8;
       s[i + 2] = (lum * 0.84 + bl * 0.16) * k + 17;           // cool blue night tint

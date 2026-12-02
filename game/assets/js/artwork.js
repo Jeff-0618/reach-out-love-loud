@@ -14,6 +14,7 @@ export const ARTWORKS = {
     width: 2560, height: 1435,
     // Source / licence of this image is NOT confirmed - set the credit text once it is (empty = no credit line shown).
     credit: '',
+    dim: 0.42,                // this picture is already dark: lift the unlit state so the figures stay recognisable (misty, not black)
     demoSeeds: [
       { x: 0.51, y: 0.12 },   // star + night sky
       { x: 0.22, y: 0.52 },   // Joseph and the animals on the left

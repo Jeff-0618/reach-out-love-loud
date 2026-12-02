@@ -79,7 +79,7 @@ const PAINT = (() => {
 const img = new Image();
 img.decoding = 'async';
 img.onload = () => {
-  stage = new PaintingStage($('#painting'), img, { feather: !FULL, maxW: 2560 });
+  stage = new PaintingStage($('#painting'), img, { feather: !FULL, maxW: 2560, dim: ART.dim });
   // NOTE: must NOT rebuild `anims` here - the first server state may already have been applied (instant restore on reload).
   if (pieceInfo.length) stage.setSeeds(pieceInfo.map((p) => ({ x: p.x, y: p.y })));
   needsPaint = true;
