@@ -88,7 +88,7 @@ async function refresh(force = false) {
     const genChanged = ps && ps.generation !== s.generation;
     ps = s;
     if (genChanged) { pending = null; result = { kind: 'info', title: '新一轮游戏开始了', text: '页面已更新，可以重新开始寻找。' }; }
-    const next = JSON.stringify([s.version, s.generation, s.status, s.claimed, s.me, s.my_piece, s.group_progress, s.target, s.history.length && s.history[0], !!pending, result]);
+    const next = JSON.stringify([s.version, s.generation, s.status, s.claimed, s.me, s.my_piece, s.group_progress, s.target, s.targets, s.history.length && s.history[0], !!pending, result]);
     if (force || next !== sig) { sig = next; render(); }
     maybeConfirmDeepLink();
   } catch (e) {
@@ -129,7 +129,7 @@ function render() {
       ${mode === 'demo' ? '<p class="tiny muted">5 人演示模式</p>' : ''}
     </section>
 
-    ${ps.target ? `<section class="card clue"><div class="eyebrow">你要寻找的人</div><div class="clue-text">${esc(ps.target.clue || ps.target.name)}</div></section>` : ''}
+    ${targetsHtml()}
 
     <section class="card">
       <div class="eyebrow">进度</div>
@@ -236,14 +236,29 @@ async function doClaim(raw, retry = false) {
   sig = ''; await refresh(true);
 }
 
+/** "Who do we still need to find?" - a group needs as many pieces as it has members, so list ALL that are left. */
+function targetsHtml() {
+  if (Array.isArray(ps.targets)) {
+    if (!ps.targets.length) {
+      return ps.group_progress && ps.group_progress.needed
+        ? '<section class="card clue"><div class="eyebrow">你们组的拼图</div><div class="clue-text">✓ 已经全部领取！等其他组完成吧。</div></section>' : '';
+    }
+    const items = ps.targets.map((t) => `<li>${esc(t.clue || t.name)}</li>`).join('');
+    return `<section class="card clue"><div class="eyebrow">你们组还需要找 ${ps.targets.length} 个人</div><ul class="clue-list">${items}</ul>
+      <p class="tiny muted">你们组的任何一位成员领取都算数，找到就行；不用每个人都找。</p></section>`;
+  }
+  return ps.target ? `<section class="card clue"><div class="eyebrow">你要寻找的人</div><div class="clue-text">${esc(ps.target.clue || ps.target.name)}</div></section>` : '';
+}
+const leftText = (n) => (n === undefined || n === null ? '' : n > 0 ? ` 你们组还需要 ${n} 块。` : ' 你们组需要的拼图已经全部领取！');
+
 function describe(r) {
   switch (r.outcome) {
     case 'success':
-      return { kind: 'success', title: `获得了拼图 ${r.piece_no}！`, text: r.completed ? '最后一块！大荧幕上的画作完整显现了。' : `大荧幕正在点亮…（${r.claimed} / ${r.total}）` };
+      return { kind: 'success', title: `获得了拼图 ${r.piece_no}！`, text: (r.completed ? '最后一块！大荧幕上的画作完整显现了。' : `大荧幕正在点亮…（${r.claimed} / ${r.total}）`) + leftText(r.group_left) };
     case 'already_claimed':
-      return { kind: 'warn', title: '已领取', text: '这块拼图已经领取过了，请寻找下一块。' };
+      return { kind: 'warn', title: '已领取', text: '这块拼图已经领取过了' + (r.claimed_by_name ? `（${r.claimed_by_name} 已领取）` : '') + (r.group_left === 0 ? '。你们组需要的拼图已经全部领取，不用再扫了，等其他组完成吧。' : '，请寻找下一块。' + leftText(r.group_left)) };
     case 'wrong_group':
-      return { kind: 'warn', title: '不是你们组的拼图', text: '这不是你们组需要的拼图，请继续寻找正确人物。' };
+      return { kind: 'warn', title: '不是你们组的拼图', text: '这不是你们组需要的拼图，请继续寻找正确人物。' + (r.owner_group ? `（这块属于 ${r.owner_group} 组）` : '') };
     case 'invalid_code':
       return { kind: 'error', title: '二维码无效', text: '二维码无效，请向工作人员确认。' };
     case 'own_piece':

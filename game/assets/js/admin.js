@@ -365,7 +365,8 @@ function tabScreen() {
         <p class="hint">倒计时显示在大荧幕左侧标题下方，最后一分钟变暖红，归零后显示「时间到」。</p></div></section>
     <section class="card"><div class="eyebrow">🔦 聚光灯 / 重播</div>
       <div class="stack"><div class="row"><select id="s-piece" class="inline-input">${ov.pieces.map((p) => `<option value="${p.no}">拼图 ${p.no}${p.status === 'claimed' ? '（已亮）' : ''}</option>`).join('')}</select>
-          <button class="btn" id="s-go">在大荧幕上聚光 25 秒</button></div>
+          <select id="s-secs" class="inline-input" aria-label="聚光时长"><option value="3">3 秒</option><option value="5" selected>5 秒</option><option value="10">10 秒</option><option value="20">20 秒</option></select>
+          <button class="btn" id="s-go">在大荧幕上聚光</button></div>
         <div class="row"><button class="btn" id="r-go">🔁 重播揭晓动画</button></div>
         <p class="hint">聚光灯用来向大家指出「这一块在画的哪里」。重播会让已亮区域柔和变暗，再按领取顺序一块块点亮（带铃声）。</p></div></section>
     <section class="card"><div class="eyebrow">🎬 彩排预览 / 显示</div>
@@ -465,7 +466,7 @@ function bind() {
   on('#b-clear', () => screenCmd('clear_banner', {}, '公告已撤下'));
   on('#t-start', () => screenCmd('timer', { label: $('#t-label').value, minutes: Number($('#t-min').value) }, '倒计时已开始'));
   on('#t-clear', () => screenCmd('clear_timer', {}, '倒计时已清除'));
-  on('#s-go', () => screenCmd('spotlight', { piece_no: Number($('#s-piece').value) }, '聚光灯已打开'));
+  on('#s-go', () => screenCmd('spotlight', { piece_no: Number($('#s-piece').value), seconds: Number($('#s-secs').value) || 5 }, '聚光灯已打开'));
   on('#r-go', () => screenCmd('replay', {}, '大荧幕开始重播'));
   on('#p-toggle', () => screenCmd('preview', { on: !(ov.screen && ov.screen.preview) }, '已切换预览'));
   const cfg = () => guard(() => api.admin.setConfig(token, event, $('#c-names').checked, $('#c-targets').checked), '显示设置已保存');

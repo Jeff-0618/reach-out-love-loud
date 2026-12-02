@@ -659,6 +659,69 @@ describe('host console: manual intervention', () => {
   });
 });
 
+describe('host spotlight + player guidance', () => {
+  test('spotlight lasts 5 s by default, can be asked for 2-120 s', async () => {
+    const { h } = await setup();
+    const spot = async (payload) => (await h.rpc('game_admin_screen', { p_token: h.adminToken, p_event: 'demo', p_action: 'spotlight', p_payload: payload })).screen.spotlight;
+    const secs = (s) => (Date.parse(s.until) - Date.now()) / 1000;
+    const d = secs(await spot({ piece_no: 2 }));
+    assert.ok(d > 3 && d <= 5.5, 'default is about 5 s, got ' + d);
+    assert.ok(Math.abs(secs(await spot({ piece_no: 2, seconds: 20 })) - 20) < 2);
+    assert.ok(secs(await spot({ piece_no: 2, seconds: 9999 })) <= 121, 'capped at 120 s');
+    assert.ok(secs(await spot({ piece_no: 2, seconds: 0 })) >= 1 && secs(await spot({ piece_no: 2, seconds: 0 })) <= 3, 'floor of 2 s');
+    await h.close();
+  });
+
+  test('claim replies say how many pieces the group still needs and who already claimed', async () => {
+    const { h, pieces, byGroup, claim } = await setup();
+    await h.start();
+    const mine = pieces.filter((p) => p.owner_group === 'A');           // group A owns exactly as many pieces as it has members
+    assert.equal(mine.length, byGroup('A').length);
+    const [a1, a2] = byGroup('A');
+    const first = await claim(a1, mine[0]);
+    assert.equal(first.outcome, 'success');
+    assert.equal(first.group_left, mine.length - 1);
+    const again = await claim(a2, mine[0]);
+    assert.equal(again.outcome, 'already_claimed');
+    assert.equal(again.claimed_by_name, a1.name);
+    assert.equal(again.group_left, mine.length - 1);
+    const last = await claim(a2, mine[1]);
+    assert.equal(last.group_left, 0);
+    const done = await claim(a1, mine[1]);
+    assert.equal(done.outcome, 'already_claimed');
+    assert.equal(done.group_left, 0, 'group is complete: the phone can say "no need to scan any more"');
+    // demo mode shows which group needs a wrong-group piece; other groups' pieces are never claimable
+    const other = pieces.find((p) => p.owner_group !== 'A' && p.holder_seq !== a1.seq);
+    const wrong = await claim(a1, other);
+    assert.equal(wrong.outcome, 'wrong_group');
+    assert.equal(wrong.owner_group, other.owner_group);
+    await h.close();
+  });
+
+  test('player state lists EVERY piece the group still needs and shrinks as they are claimed', async () => {
+    const { h, pieces, byGroup, claim, players } = await setup();
+    await h.start();
+    const [a1] = byGroup('A');
+    const mine = pieces.filter((p) => p.owner_group === 'A');
+    let ps = await h.rpc('game_player_state', { p_join_token: a1.join_token });
+    assert.equal(ps.targets.length, mine.length);
+    const holders = new Set(mine.map((p) => players.find((x) => x.seq === p.holder_seq).name));
+    assert.deepEqual(new Set(ps.targets.map((t) => t.name)), holders);
+    assert.ok(ps.targets.every((t) => t.group !== 'A'), 'never a member of the own group');
+    await claim(a1, mine[0]);
+    ps = await h.rpc('game_player_state', { p_join_token: a1.join_token });
+    assert.equal(ps.targets.length, mine.length - 1);
+    await claim(a1, mine[1]);
+    ps = await h.rpc('game_player_state', { p_join_token: a1.join_token });
+    assert.deepEqual(ps.targets, [], 'all found');
+    // hidden when the host turns the hints off (formal events)
+    await h.rpc('game_admin_set_config', { p_token: h.adminToken, p_event: 'demo', p_show_names: true, p_show_targets: false });
+    ps = await h.rpc('game_player_state', { p_join_token: a1.join_token });
+    assert.equal(ps.targets, null);
+    await h.close();
+  });
+});
+
 describe('screen heartbeat', () => {
   test('heartbeats appear in the admin overview with version info', async () => {
     const { h } = await setup();

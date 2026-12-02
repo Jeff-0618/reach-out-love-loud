@@ -591,6 +591,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   me game.participants; s game.game_sessions; g game.groups; hp game.puzzle_pieces;
   v_show_targets boolean; v_target jsonb := null; t game.participants; v_claimer text;
+  v_targets jsonb := null;
   v_hist jsonb; v_gneeded int; v_gclaimed int; v_state jsonb;
 begin
   if p_join_token is null or char_length(p_join_token) < 20 or char_length(p_join_token) > 200 then
@@ -612,6 +613,14 @@ begin
   if v_show_targets and me.target_player_id is not null then
     select * into t from game.participants where id = me.target_player_id;
     v_target := jsonb_build_object('name', t.display_name, 'code', t.participant_code, 'clue', t.clue);
+  end if;
+  -- EVERY piece this group still needs (a group needs as many pieces as it has members, not just one per phone)
+  if v_show_targets then
+    select coalesce(jsonb_agg(jsonb_build_object('name', h.display_name, 'code', h.participant_code,
+                                                 'group', h.group_id, 'clue', h.clue) order by pp.piece_no), '[]'::jsonb)
+      into v_targets
+      from game.puzzle_pieces pp join game.participants h on h.id = pp.holder_player_id
+     where pp.event_id = me.event_id and pp.owner_group_id = me.group_id and pp.status = 'available';
   end if;
 
   select count(*), count(*) filter (where status = 'claimed') into v_gneeded, v_gclaimed
@@ -639,6 +648,7 @@ begin
                                    'claimed_by', case when coalesce((s.config->>'show_names')::boolean, true) then v_claimer end),
     'group_progress', jsonb_build_object('needed', v_gneeded, 'claimed', v_gclaimed),
     'target', v_target,
+    'targets', v_targets,
     'history', v_hist,
     'server_time', now());
 end $$;
@@ -650,7 +660,7 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   me game.participants; s game.game_sessions; pc game.puzzle_pieces; prev game.claims;
   v_raw text; v_tok text; v_short text; v_total int; v_claimed int; v_rows int;
-  v_now timestamptz := now(); v_recent int; v_done boolean := false;
+  v_now timestamptz := now(); v_recent int; v_done boolean := false; v_left int; v_by text;
 begin
   if p_join_token is null or char_length(p_join_token) < 20 or char_length(p_join_token) > 200 then
     return jsonb_build_object('ok', false, 'outcome', 'unauthorized');
@@ -735,7 +745,8 @@ begin
     perform game.log_claim(me.event_id, s.active_generation, pc, me, 'wrong_group', p_request_id,
                            jsonb_build_object('owner_group', pc.owner_group_id));
     return jsonb_build_object('ok', false, 'outcome', 'wrong_group', 'generation', s.active_generation,
-             'version', s.version, 'claimed', v_claimed, 'total', v_total);
+             'version', s.version, 'claimed', v_claimed, 'total', v_total,
+             'owner_group', case when coalesce((s.config->>'show_targets')::boolean, false) then pc.owner_group_id end);
   end if;
 
   -- 6. atomic claim: conditional update + unique index backstop
@@ -746,8 +757,13 @@ begin
 
   if v_rows = 0 then
     perform game.log_claim(me.event_id, s.active_generation, pc, me, 'already_claimed', p_request_id, '{}'::jsonb);
+    select count(*) filter (where status = 'available') into v_left
+      from game.puzzle_pieces where event_id = me.event_id and owner_group_id = me.group_id;
+    select display_name into v_by from game.participants where id = pc.claimed_by;
     return jsonb_build_object('ok', false, 'outcome', 'already_claimed', 'piece_no', pc.piece_no,
-             'generation', s.active_generation, 'version', s.version, 'claimed', v_claimed, 'total', v_total);
+             'generation', s.active_generation, 'version', s.version, 'claimed', v_claimed, 'total', v_total,
+             'group_left', v_left,
+             'claimed_by_name', case when coalesce((s.config->>'show_names')::boolean, true) then v_by end);
   end if;
 
   perform game.log_claim(me.event_id, s.active_generation, pc, me, 'success', p_request_id, '{}'::jsonb);
@@ -757,8 +773,10 @@ begin
     v_done := true;
   end if;
   s.version := game.bump(me.event_id);
+  select count(*) filter (where status = 'available') into v_left
+    from game.puzzle_pieces where event_id = me.event_id and owner_group_id = me.group_id;
 
-  return jsonb_build_object('ok', true, 'outcome', 'success', 'piece_no', pc.piece_no,
+  return jsonb_build_object('ok', true, 'outcome', 'success', 'piece_no', pc.piece_no, 'group_left', v_left,
            'owner_group', pc.owner_group_id, 'claimed', v_claimed, 'total', v_total,
            'completed', v_done, 'generation', s.active_generation, 'version', s.version, 'replayed', false);
 end $$;
@@ -1166,8 +1184,9 @@ begin
       if not exists (select 1 from game.puzzle_pieces where event_id = v_event and piece_no = v_no) then
         return jsonb_build_object('ok', false, 'error', 'NO_PIECE');
       end if;
+      v_secs := least(greatest(coalesce((p_payload->>'seconds')::int, 5), 2), 120);       -- default 5 s (host can ask for 2-120)
       sc := sc || jsonb_build_object('spotlight', jsonb_build_object(
-              'piece_no', v_no, 'until', now() + interval '25 seconds',
+              'piece_no', v_no, 'until', now() + make_interval(secs => v_secs),
               'id', coalesce((sc->'spotlight'->>'id')::int, 0) + 1));
     end if;
   elsif p_action = 'timer' then
