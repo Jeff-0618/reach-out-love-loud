@@ -222,7 +222,8 @@ begin
   values (1, v_salt, game.hash_token(v_salt || p_passcode))
   on conflict (id) do update
      set salt = excluded.salt, passcode_hash = excluded.passcode_hash, updated_at = now();
-  delete from game.admin_sessions;   -- changing the passcode signs everyone out
+  -- changing the passcode signs everyone out  (explicit WHERE: Supabase's pg-safeupdate rejects bare DELETE/UPDATE)
+  delete from game.admin_sessions where true;
 end $$;
 
 create or replace function game.admin_ok(p_token text) returns boolean
@@ -780,7 +781,7 @@ begin
   v_token := game.new_secret();
   insert into game.admin_sessions(token_hash, expires_at) values (game.hash_token(v_token), now() + interval '12 hours');
   delete from game.admin_sessions where expires_at < now();
-  delete from game.admin_login_failures;
+  delete from game.admin_login_failures where true;    -- (explicit WHERE: Supabase's pg-safeupdate rejects bare DELETE)
   return jsonb_build_object('ok', true, 'token', v_token, 'expires_in_s', 12 * 3600);
 end $$;
 
