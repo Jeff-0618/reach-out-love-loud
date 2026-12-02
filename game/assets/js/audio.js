@@ -122,6 +122,30 @@ export class GameAudio {
     } catch { return false; }
   }
 
+  /** A soft rising swell while the separated tiles glide together (about 6 s, never loud). */
+  assemble() {
+    try {
+      if (!this.running) return false;
+      const t = this.ctx.currentTime + 0.05;
+      [146.83, 220.0, 293.66, 369.99].forEach((f, i) => this._pad(f, t + i * 0.2, 7.5, 0.03));         // D3 A3 D4 F#4 slowly fading in
+      [587.33, 739.99, 880.0, 1174.66, 1479.98].forEach((f, i) =>                                       // a thread of bells climbing as the seams close
+        this._bell(f, t + 1.2 + i * 0.75, { gain: 0.06 + i * 0.008, decay: 2.8, pan: (i - 2) * 0.2 }));
+      return true;
+    } catch { return false; }
+  }
+
+  /** Two gentle notes when one group's whole tile has been lit. */
+  tileDone() {
+    try {
+      if (!this.running) return false;
+      const t = this.ctx.currentTime + 0.03;
+      this._bell(659.25, t, { gain: 0.12, decay: 2.2 });
+      this._bell(987.77, t + 0.2, { gain: 0.12, decay: 2.8 });
+      this._bell(329.63, t, { gain: 0.06, decay: 3.2 });
+      return true;
+    } catch { return false; }
+  }
+
   /** Tiny, quiet confirmation for the phone after the SERVER confirmed a claim. */
   phoneSuccess() {
     try {

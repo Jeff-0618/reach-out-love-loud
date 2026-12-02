@@ -4,6 +4,7 @@ import { api, NetworkError } from './api.js';
 import { qrSvg, pieceQrUrl, joinUrl, prettyShort } from './qr.js';
 import { layoutSeeds } from './layout.mjs';
 import { currentArtwork, artAspect } from './artwork.js';
+import { buildLayout } from './puzzle-layout.mjs';
 
 const ART = currentArtwork();        // the painting the big screen shows (config.js -> artwork)
 
@@ -286,7 +287,13 @@ function tabDash() {
 
 function tabMap() {
   const sel = selPiece && ov.pieces.find((p) => p.no === selPiece);
-  const dots = ov.pieces.map((p) => `<button class="dot ${p.status === 'claimed' ? 'lit' : ''} ${p.claimed_via === 'admin' ? 'manual' : ''} ${selPiece === p.no ? 'sel' : ''}" style="left:${(p.x * 100).toFixed(2)}%;top:${(p.y * 100).toFixed(2)}%" data-piece="${p.no}" aria-label="拼图 ${p.no}">${p.no}</button>`).join('');
+  // jigsaw view: one tile per group, one dot per person's piece (labelled A1, A2 ...) - the same layout the big screen uses
+  const lay = buildLayout(ov.state.groups, ov.pieces.map((p) => ({ no: p.no, owner: p.owner_group })), { aspect: artAspect(ART), paint: { left: 0, top: 0, w: 1920, h: 1080 } });
+  const tiles = lay.tiles.map((t) => `<div class="tile" style="left:${t.art.x * 100}%;top:${t.art.y * 100}%;width:${t.art.w * 100}%;height:${t.art.h * 100}%;--c:${esc(t.color)}"><span>${esc(t.name)}</span></div>`).join('');
+  const dots = ov.pieces.map((p) => {
+    const m = lay.cellByNo.get(p.no), c = m ? m.cell : { gx: 0.5, gy: 0.5, label: p.no };
+    return `<button class="dot ${p.status === 'claimed' ? 'lit' : ''} ${p.claimed_via === 'admin' ? 'manual' : ''} ${selPiece === p.no ? 'sel' : ''}" style="left:${(c.gx * 100).toFixed(2)}%;top:${(c.gy * 100).toFixed(2)}%" data-piece="${p.no}" aria-label="拼图 ${p.no}（${esc(c.label)}）" title="拼图 ${p.no} · ${esc(c.label)}">${esc(c.label)}</button>`;
+  }).join('');
   let detail = '<p class="muted">点击画作上的圆点选择一块拼图。亮着的是已领取，空心的是未领取。</p>';
   if (sel) {
     const lit = sel.status === 'claimed';
@@ -302,7 +309,7 @@ function tabMap() {
       <p class="hint" style="margin-top:12px">「手动点亮」适合：玩家说扫了但屏幕没出东西、持有人缺席、手机坏了。「重新生成二维码」会让旧卡片和旧短代码立刻失效。</p></div>`;
   }
   return `<div class="mapwrap ${ART.layout === 'full' ? 'wide' : ''}"><section class="card"><div class="eyebrow">画作上的拼图位置</div>
-      <div class="map" style="aspect-ratio:${ART.width} / ${ART.height}"><img src="${esc(ART.src)}" alt="画作">${dots}</div>
+      <div class="map" style="aspect-ratio:${ART.width} / ${ART.height}"><img src="${esc(ART.src)}" alt="画作">${tiles}${dots}</div>
       <div class="legend"><span><i class="lit"></i>已点亮</span><span><i></i>未领取</span><span>「手」= 主持人手动点亮</span></div></section>
     <section class="card">${detail}
       <div class="eyebrow" style="margin-top:20px">全部拼图</div>

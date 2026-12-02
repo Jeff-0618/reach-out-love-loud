@@ -31,9 +31,14 @@ body.art-full #credit { opacity: .5; text-shadow: 0 0 8px rgba(8,12,20,.9); }
 #title .note { margin: 26px 0 0 4px; font-size: 22px; letter-spacing: .12em; color: var(--gold2); opacity: 0; transition: opacity 1.6s ease; min-height: 30px; }
 #title .note.on { opacity: .85; }
 
-#progress { position: absolute; left: 110px; top: 430px; width: 440px; transition: opacity 3s ease; }
-#progress .label { font-size: 16px; letter-spacing: .4em; color: var(--gold); opacity: .8; }
-#progress .count { font-size: 118px; font-weight: 200; line-height: 1.05; color: var(--white); text-shadow: 0 0 36px rgba(235,199,139,.28); font-variant-numeric: tabular-nums; }
+#progress { position: absolute; right: 110px; top: 92px; width: 640px; text-align: right; transition: opacity 3s ease; }
+#progress .label { font-size: 15px; letter-spacing: .4em; color: var(--gold); opacity: .8; }
+#progress .count { font-size: 76px; font-weight: 200; line-height: 1.05; color: var(--white); text-shadow: 0 0 36px rgba(235,199,139,.28); font-variant-numeric: tabular-nums; }
+.gchips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 10px; margin-top: 12px; }
+.gchip { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px; border-radius: 999px; font-size: 16px; letter-spacing: .06em; color: var(--cream); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); background: rgba(16,25,35,.55); }
+.gchip i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); opacity: .75; }
+.gchip.full { background: color-mix(in srgb, var(--c) 22%, rgba(16,25,35,.6)); color: var(--white); }
+.gchip.full i { opacity: 1; box-shadow: 0 0 10px var(--c); }
 #progress .slash { margin: 0 .12em; opacity: .4; font-weight: 100; }
 .dots { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; max-width: 420px; }
 .dots i { width: 14px; height: 14px; border-radius: 50%; background: rgba(184,174,156,.18); transition: background 1.6s ease, box-shadow 1.6s ease; }
@@ -55,7 +60,7 @@ body.done #progress { opacity: 0; pointer-events: none; }
   background: rgba(16,25,35,.72); border: 1px solid rgba(235,199,139,.5); backdrop-filter: blur(10px); box-shadow: 0 0 80px rgba(213,172,112,.18);
   transition: opacity 1.4s ease, transform 1.4s ease; z-index: 6; }
 .host-banner.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-.timer { position: absolute; left: 110px; top: 272px; width: 360px; }
+.timer { position: absolute; left: 50%; top: 40px; width: 380px; transform: translateX(-50%); text-align: center; }
 .timer[hidden] { display: none; }
 .timer .t-label { font-size: 16px; letter-spacing: .4em; color: var(--gold); opacity: .85; min-height: 22px; }
 .timer .t-time { font-size: 60px; font-weight: 200; line-height: 1.1; color: var(--white); font-variant-numeric: tabular-nums; text-shadow: 0 0 30px rgba(235,199,139,.25); }

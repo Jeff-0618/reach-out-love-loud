@@ -47,7 +47,7 @@ export class Sky {
       const dx = this.reduced ? 0 : Math.sin(t * f.sp + f.ph) * 0.06, dy = this.reduced ? 0 : Math.cos(t * f.sp * 0.8 + f.ph) * 0.03;
       const cx = (f.x + dx) * w, cy = (f.y + dy) * h, r = f.r * Math.max(w, h);
       const fg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-      const a = f.a * (1 + L * 0.8);
+      const a = f.a * (1.9 - 1.1 * Wm) * (1 + L * 0.8);        // thicker mist at the start, thinning as pieces light up
       fg.addColorStop(0, rgb(f.c, a)); fg.addColorStop(1, rgb(f.c, 0));
       ctx.fillStyle = fg; ctx.fillRect(0, 0, w, h);
     }

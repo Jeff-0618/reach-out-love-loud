@@ -47,6 +47,9 @@ details > summary { cursor: pointer; color: var(--gold2); padding: 4px 0; }
 .map .dot.lit { background: radial-gradient(circle, #FFF0D6 0%, #E4BD83 70%); color: #2a2230; border-color: #FFF0D6; box-shadow: 0 0 22px rgba(235,199,139,.85); }
 .map .dot.sel { outline: 3px solid var(--blue); outline-offset: 3px; }
 .map .dot.manual::after { content: "手"; position: absolute; right: -4px; top: -6px; font-size: 11px; background: var(--blue); color: #101923; border-radius: 6px; padding: 0 3px; }
+.map .tile { position: absolute; border: 2px solid var(--c, #D5AC70); border-radius: 6px; pointer-events: none; box-shadow: inset 0 0 0 1px rgba(16,25,35,.5); }
+.map .tile span { position: absolute; left: 6px; top: 3px; font-size: 13px; font-weight: 600; color: var(--c, #D5AC70); text-shadow: 0 0 6px #000; }
+.map .dot { width: 40px; height: 40px; font-size: 12px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-top: 8px; }
 .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -2px; margin-right: 5px; border: 1.5px solid #FFF0D6; }
 .legend i.lit { background: #E4BD83; }
