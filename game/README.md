@@ -1,0 +1,95 @@
+# 裹着心的光 — Christmas Interactive Puzzle System (`/game`)
+
+Search & Light 站的线上互动系统：手机扫码领取拼图 → 云端数据库确认 → 大荧幕上的历史画作温柔点亮 → 全部完成后画作与经文完整揭晓。
+本模块**独立**加入现有静态站（`reach-out-love-loud`），不改动原有 Darkness / Lost / Search & Light 概念演示。
+
+| 路由 | 用途 |
+| --- | --- |
+| `/game` | 玩家（手机）。必须用管理员发放的**个人加入链接**进入：`/game#j=<join_token>` |
+| `/game/screen` | 大荧幕（16:9，投影/LED）。`?e=formal` 切换到正式活动；`?calm=1` 减少动态；`?mute=1` 静音 |
+| `/game/admin` | 管理员（口令保护） |
+| `/game/demo` | 会议演示说明 + 测试清单 + 后端连通状态 |
+
+## 架构
+
+```
+手机 / 大荧幕 / 管理员 (纯静态页面, 无构建步骤, Vercel 托管)
+        │  HTTPS  POST {SUPABASE_URL}/rest/v1/rpc/game_*     (只用公开的 anon / publishable key)
+        ▼
+Supabase PostgreSQL ── public.game_* 函数 (SECURITY DEFINER, 在函数内部校验玩家 token / 管理员会话)
+                       └─ game.* 表 (不对外暴露, 全部开启 RLS 且无策略)
+```
+
+* **唯一事实来源 = PostgreSQL**。`localStorage` 只保存“我是谁”（join token），从不保存领取状态。
+* 所有规则（原子领取、幂等、换代、限流、审计）都在 `supabase/migrations/20261202000000_game_core.sql` 里。
+  浏览器里**没有任何服务端密钥**；不需要 Vercel 环境变量。
+* 实时同步：大荧幕每秒轮询完整状态（`game_state`，≈1 KB），失败自动退避重连，恢复后重新读取完整状态；
+  不依赖一次性 WebSocket 消息。数据库在每次变更后还会尝试发一条 Supabase Realtime broadcast（`game:<slug>`，可选加速，当前前端未订阅）。
+* 技术选择说明：未使用 Next.js —— 现有站是无构建的静态站；独立子目录 + 纯 ES 模块 + 数据库函数，
+  可以在**不改 Vercel 项目设置**的情况下以 Preview 部署，且不影响现有页面。
+
+## 数据库设计（`game` schema）
+
+| 表 | 关键字段 |
+| --- | --- |
+| `events` | `id`, `slug`(`demo` / `formal`), `name` |
+| `game_sessions` | `event_id`(唯一), `mode`(`demo`/`formal`), `status`(`lobby`/`running`/`paused`/`completed`/`ended`), `active_generation`, `version`, `started_at`, `completed_at`, `config` |
+| `groups` | `(event_id, id)`, `name`, `color` |
+| `participants` | `id`, `event_id`, `seq`, `display_name`, `group_id`, `participant_code`, `age_band`, `clue`, **`join_token`**(身份凭证), `holder_piece_id`, `target_player_id`, `auth_ref` |
+| `puzzle_pieces` | `id`, `event_id`, `piece_no`, `owner_group_id`(需要它的组), `holder_player_id`(唯一持有人), **`qr_token`**(二维码里的随机密钥), `short_code`(手动输入), `position`, `status`, `claimed_at`, `claimed_by`, `claimed_via` |
+| `claims` | 每一次扫描（含被拦截）：`generation`, `piece_id`, `scanner_player_id`, `outcome`, `request_id`, `superseded`, `created_at` |
+| `admin_audit` | 管理员每个修改动作 |
+| `admin_credentials` / `admin_sessions` / `admin_login_failures` | 管理员口令（加盐哈希）/ 12 小时会话（只存哈希）/ 登录失败锁定 |
+| `screen_heartbeats` | 大荧幕心跳（Admin 的“画面同步状态”） |
+
+四种互不相同的东西：**玩家身份凭证**（`join_token`）、**对外展示的 QR**（`qr_token`，不是可预测的 ID）、
+**拼图 ID**（`piece_no`/uuid）、**拼图归属组别**（`owner_group_id`）与**持有人**（`holder_player_id`）。
+
+### 领取算法（`game_claim`）
+1. 校验 join token → 玩家；2. `SELECT … FOR UPDATE` 锁住本活动的 session 行（同一活动的领取被串行化）；
+3. 幂等：同一 `(玩家, request_id)` 直接返回第一次的结果；4. 限流（10 秒 ≥15 次拒绝）；
+5. 校验 `generation`（重置后旧一轮的请求→`stale_generation`）；6. 活动必须 `running`；
+7. 二维码/短代码必须属于本活动；8. 不能扫自己；9. 拼图必须属于本组（错组**不消耗**二维码）；
+10. `UPDATE … WHERE status='available'`（条件更新）+ 部分唯一索引 `claims_one_success_per_piece` 兜底；
+11. 全部领取 → `status=completed`。
+
+### 拼图分配规则（`game.init_event`）
+参与者按组连续排列；“拼图归属槽位”用同样的组顺序排列后**整体旋转 k = 最大组人数**。只要最大组 ≤ 总人数的一半，就保证
+① 没有人持有自己组的拼图，② 每组恰好拥有“组员数”块拼图。不满足时直接报 `INFEASIBLE`。初始化末尾会运行
+`game.validate_event`（唯一编号、唯一持有人、归属组合法、无孤儿拼图、每组数量正确、token 不重复、坐标合法），失败则整个事务回滚。
+人数、组数完全可配置（已测试 4×7=28、9×5=45、5 组 20 人、不等分 5 组、2 组）。
+
+## 部署（Supabase + Vercel）
+
+1. **Supabase**：新建免费项目 → SQL Editor 依次执行
+   * `supabase/migrations/20261202000000_game_core.sql`
+   * `select game.set_admin_passcode('<你自己设定的、≥10 位的管理员口令>');`
+2. 把项目的 **Project URL** 与 **anon / publishable key**（公开值）填进 `game/assets/js/config.js` 并提交。
+   *不要*填 `service_role` / secret key。
+3. 推送分支到 GitHub → Vercel 自动生成 Preview（现有项目无需改设置）。
+   若 Preview 受 Vercel “Deployment Protection” 保护，手机会被要求登录：在 Vercel 项目 Settings → Deployment Protection 关闭对 Preview 的保护，
+   或测试通过后把该分支合并到 `main`（新增的只是 `/game/*` 新页面）。
+4. 打开 `/game/admin` → 口令登录 → “初始化 5 人 Demo” → ▶ 开始 → “打印 QR 卡 / 复制加入链接”发给 5 位测试者。
+
+## 从 5 人 Demo 切换到正式模式（例如 9 组 × 5 人 = 45 人）
+
+Admin → 底部「切换到正式模式」：填组数=9、每组人数=5（或粘贴名单 `姓名,组别,年龄段,人物线索`）→ 输入 `INIT` 确认。
+会创建独立的 `formal` 活动（Demo 数据不受影响），生成全部加入链接/二维码 → 打印 QR 卡 → 大荧幕地址使用 `/game/screen?e=formal`。
+28 人（4 组×7）同理。画作上的拼图“种子位置”由 `layoutSeeds(n)` 自动均匀分布。
+
+## 本地开发与测试
+
+```powershell
+cd dev ; npm install            # 只需一次；PGlite = 进程内 Postgres，运行与线上相同的迁移 SQL
+cd .. ; npm run test:game       # 数据库 + 画作模型测试
+node dev/server.mjs             # http://localhost:8787  (/dev/links 列出测试用加入链接)
+```
+
+## 已知限制
+* 二维码可被拍照复制，无法在技术上保证线下互动真的完成；UI 已提示“先互动、再扫码”，正式活动可增加持有人确认。
+* 真实相机扫码依赖手机浏览器 + HTTPS（iOS Safari / Android Chrome 均可）；相机失败可用 8 位短代码，走同一服务端验证。
+* 管理员口令连续错误 8 次会锁定 5 分钟（也会短暂挡住真正的管理员）。
+* 并发测试在 PGlite（单连接）里被串行化；真正的多连接并发需要在已部署的 Supabase 上用 `tests/game/live-concurrency.mjs` 验证。
+
+## 素材与许可
+见 `game/ASSETS.md`。

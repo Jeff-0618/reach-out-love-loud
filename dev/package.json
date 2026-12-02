@@ -1,0 +1,1 @@
+{"name":"game-dev","private":true,"type":"module","description":"Local-only tooling for the /game module (PGlite stand-in for Supabase). Not deployed.","devDependencies":{"@electric-sql/pglite":"^0.6.1"}}
