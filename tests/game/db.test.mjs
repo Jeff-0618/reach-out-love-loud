@@ -315,6 +315,13 @@ describe('authorisation', () => {
       ['game_admin_init_demo', { p_seed: 'x', p_confirm: 'INIT' }],
       ['game_admin_update_participant', { p_event: 'demo', p_seq: 1, p_name: 'hacked' }],
       ['game_admin_set_config', { p_event: 'demo', p_show_names: false, p_show_targets: false }],
+      ['game_admin_claim_for', { p_event: 'demo', p_piece_no: 1, p_player_seq: 1 }],
+      ['game_admin_regen_join', { p_event: 'demo', p_seq: 1 }],
+      ['game_admin_regen_qr', { p_event: 'demo', p_piece_no: 1 }],
+      ['game_admin_screen', { p_event: 'demo', p_action: 'banner', p_payload: { text: 'hi' } }],
+      ['game_admin_group_update', { p_event: 'demo', p_group_id: 'A', p_name: 'x', p_color: '#112233' }],
+      ['game_admin_snapshot', { p_event: 'demo' }],
+      ['game_admin_restore', { p_event: 'demo', p_snapshot_id: 1, p_confirm: 'RESTORE' }],
     ];
     const bad = [players[0].join_token, 'a'.repeat(64), '', null, 'short'];
     for (const [fn, args] of adminCalls) {
@@ -450,6 +457,176 @@ describe('formal mode (configurable size)', () => {
     h.adminToken = (await h.rpc('game_admin_login', { p_passcode: DEV_PASSCODE })).token;
     const r = await h.rpc('game_admin_init_demo', { p_token: h.adminToken, p_seed: 'x', p_confirm: 'nope' });
     assert.equal(r.error, 'CONFIRM_REQUIRED');
+    await h.close();
+  });
+});
+
+describe('host console: manual intervention', () => {
+  test('claim_for: host lights a piece on behalf of a player; recorded + audited; cannot double-claim', async () => {
+    const { h, pieces, rightPlayer, players } = await setup();
+    await h.start();
+    const piece = pieces[0];
+    const who = rightPlayer(piece);
+    const st = await h.rpc('game_admin_claim_for', { p_token: h.adminToken, p_event: 'demo', p_piece_no: piece.no, p_player_seq: who.seq, p_note: 'scan did not show' });
+    assert.equal(st.ok, true);
+    assert.equal(st.claimed, 1);
+    assert.equal(st.group_mismatch, false);
+    const dup = await h.rpc('game_admin_claim_for', { p_token: h.adminToken, p_event: 'demo', p_piece_no: piece.no, p_player_seq: who.seq });
+    assert.equal(dup.error, 'ALREADY_CLAIMED');
+    const ov = await h.overview();
+    const row = ov.claims.find((c) => c.outcome === 'admin_claim');
+    assert.equal(row.scanner_seq, who.seq);
+    assert.equal(row.detail.note, 'scan did not show');
+    assert.ok(ov.audit.some((a) => a.action === 'claim_for'));
+    // the player's own page shows it in their history and their group progress
+    const ps = await h.rpc('game_player_state', { p_join_token: who.join_token });
+    assert.equal(ps.history[0].outcome, 'admin_claim');
+    assert.equal(ps.group_progress.claimed, 1);
+    // a group mismatch is allowed (host override) but reported
+    const other = pieces[1];
+    const wrong = players.find((p) => p.group !== other.owner_group && p.seq !== other.holder_seq);
+    const st2 = await h.rpc('game_admin_claim_for', { p_token: h.adminToken, p_event: 'demo', p_piece_no: other.no, p_player_seq: wrong.seq });
+    assert.equal(st2.group_mismatch, true);
+    assert.equal(st2.claimed, 2);
+    await h.close();
+  });
+
+  test('claim_for completes the game when it lights the last piece, even from the lobby', async () => {
+    const { h, pieces, players } = await setup();
+    for (const p of pieces) {
+      const who = players.find((x) => x.group === p.owner_group);
+      await h.rpc('game_admin_claim_for', { p_token: h.adminToken, p_event: 'demo', p_piece_no: p.no, p_player_seq: who.seq });
+    }
+    const st = await h.rpc('game_state', { p_event: 'demo' });
+    assert.equal(st.status, 'completed');
+    assert.equal(st.claimed, st.total);
+    await h.close();
+  });
+
+  test('regen_join: the old personal link dies, the new one works and keeps the player\'s history', async () => {
+    const { h, pieces, claim, rightPlayer } = await setup();
+    await h.start();
+    const me = rightPlayer(pieces[0]);
+    await claim(me, pieces[0]);
+    const r = await h.rpc('game_admin_regen_join', { p_token: h.adminToken, p_event: 'demo', p_seq: me.seq });
+    assert.equal(r.ok, true);
+    assert.notEqual(r.join_token, me.join_token);
+    assert.equal((await h.rpc('game_player_state', { p_join_token: me.join_token })).error, 'UNAUTHORIZED');
+    const ps = await h.rpc('game_player_state', { p_join_token: r.join_token });
+    assert.equal(ps.ok, true);
+    assert.equal(ps.history[0].outcome, 'success');
+    assert.equal((await h.rpc('game_admin_regen_join', { p_token: h.adminToken, p_event: 'demo', p_seq: 99 })).error, 'NO_PARTICIPANT');
+    await h.close();
+  });
+
+  test('regen_qr: old QR + short code stop working, new ones work, scan state is kept', async () => {
+    const { h, pieces, claim, rightPlayer } = await setup();
+    await h.start();
+    const piece = pieces[0];
+    const r = await h.rpc('game_admin_regen_qr', { p_token: h.adminToken, p_event: 'demo', p_piece_no: piece.no });
+    assert.equal(r.ok, true);
+    assert.equal((await claim(rightPlayer(piece), piece)).outcome, 'invalid_code');             // old QR
+    assert.equal((await claim(rightPlayer(piece), piece, { code: piece.short_code })).outcome, 'invalid_code'); // old short code
+    const ov = await h.overview();
+    const fresh = ov.pieces.find((p) => p.no === piece.no);
+    assert.notEqual(fresh.qr_token, piece.qr_token);
+    assert.notEqual(fresh.short_code, piece.short_code);
+    assert.equal((await claim(rightPlayer(piece), fresh)).outcome, 'success');
+    assert.equal(ov.validation.ok, true);
+    await h.close();
+  });
+
+  test('screen control: banner / spotlight / timer / preview / replay are stored, audited, and cleared by reset', async () => {
+    const { h } = await setup();
+    const call = (action, payload) => h.rpc('game_admin_screen', { p_token: h.adminToken, p_event: 'demo', p_action: action, p_payload: payload || {} });
+    let st = await call('banner', { text: '请回到座位', seconds: 30 });
+    assert.equal(st.screen.banner.text, '请回到座位');
+    assert.ok(Date.parse(st.screen.banner.until) > Date.now());
+    st = await call('spotlight', { piece_no: 3 });
+    assert.equal(st.screen.spotlight.piece_no, 3);
+    assert.equal((await call('spotlight', { piece_no: 99 })).error, 'NO_PIECE');
+    st = await call('timer', { label: 'Lost', minutes: 10 });
+    assert.equal(st.screen.timer.total_s, 600);
+    st = await call('preview', { on: true });
+    assert.equal(st.screen.preview, true);
+    assert.equal(st.claimed, 0, 'preview must never change real progress');
+    const r1 = (await call('replay')).screen.replay, r2 = (await call('replay')).screen.replay;
+    assert.equal(r2, r1 + 1);
+    assert.equal((await call('banner', { text: '   ' })).error, 'BAD_TEXT');
+    assert.equal((await call('explode')).error, 'BAD_ACTION');
+    st = await call('clear_banner'); assert.equal(st.screen.banner, undefined);
+    st = await call('clear_timer'); assert.equal(st.screen.timer, undefined);
+    assert.ok((await h.overview()).audit.some((a) => a.action === 'screen_banner'));
+    // public state carries the screen block, reset wipes it
+    assert.equal((await h.rpc('game_state', { p_event: 'demo' })).screen.preview, true);
+    await h.rpc('game_admin_reset', { p_token: h.adminToken, p_event: 'demo', p_confirm: 'RESET' });
+    assert.deepEqual((await h.rpc('game_state', { p_event: 'demo' })).screen, {});
+    await h.close();
+  });
+
+  test('snapshots: reset takes one automatically and it can restore the pieces (undo)', async () => {
+    const { h, pieces, claim, rightPlayer, players } = await setup();
+    await h.start();
+    await claim(rightPlayer(pieces[0]), pieces[0]);
+    await claim(rightPlayer(pieces[1]), pieces[1]);
+    await h.rpc('game_admin_reset', { p_token: h.adminToken, p_event: 'demo', p_confirm: 'RESET' });
+    let ov = await h.overview();
+    assert.equal(ov.state.claimed, 0);
+    const snap = ov.snapshots.find((s) => s.reason.includes('before reset'));
+    assert.ok(snap && snap.claimed === 2);
+    assert.equal((await h.rpc('game_admin_restore', { p_token: h.adminToken, p_event: 'demo', p_snapshot_id: snap.id, p_confirm: 'no' })).error, 'CONFIRM_REQUIRED');
+    const st = await h.rpc('game_admin_restore', { p_token: h.adminToken, p_event: 'demo', p_snapshot_id: snap.id, p_confirm: 'RESTORE' });
+    assert.equal(st.claimed, 2);
+    assert.equal(st.status, 'paused', 'restored games come back paused so the host decides when to resume');
+    ov = await h.overview();
+    assert.deepEqual(ov.pieces.filter((p) => p.status === 'claimed').map((p) => p.no).sort(), [pieces[0].no, pieces[1].no].sort());
+    assert.ok(ov.snapshots.some((s) => s.reason.includes('before restore')), 'a safety snapshot of the pre-restore state is kept');
+    assert.ok(ov.audit.some((a) => a.action === 'restore_snapshot'));
+    // after resuming, play continues normally in the new generation
+    await h.start();
+    const third = pieces[2];
+    const gen = ov.state.generation;
+    assert.equal((await h.rpc('game_claim', { p_join_token: rightPlayer(third).join_token, p_code: third.qr_token, p_request_id: rid(), p_generation: gen })).outcome, 'success');
+    assert.equal((await h.rpc('game_admin_restore', { p_token: h.adminToken, p_event: 'demo', p_snapshot_id: 999999, p_confirm: 'RESTORE' })).error, 'NO_SNAPSHOT');
+    assert.ok(players.length === 5);
+    await h.close();
+  });
+
+  test('change_passcode: needs the old passcode, rejects weak ones, signs everyone out', async () => {
+    const { h } = await setup();
+    const NEW = 'a-brand-new-passcode-42';
+    assert.equal((await h.rpc('game_admin_change_passcode', { p_token: h.adminToken, p_old: 'wrong-wrong-wrong', p_new: NEW })).error, 'BAD_PASSCODE');
+    assert.equal((await h.rpc('game_admin_change_passcode', { p_token: h.adminToken, p_old: DEV_PASSCODE, p_new: 'short' })).error, 'WEAK_PASSCODE');
+    assert.equal((await h.rpc('game_admin_change_passcode', { p_token: 'nope'.repeat(8), p_old: DEV_PASSCODE, p_new: NEW })).error, 'UNAUTHORIZED');
+    assert.equal((await h.rpc('game_admin_change_passcode', { p_token: h.adminToken, p_old: DEV_PASSCODE, p_new: NEW })).ok, true);
+    assert.equal((await h.rpc('game_admin_events', { p_token: h.adminToken })).error, 'UNAUTHORIZED', 'old session is gone');
+    assert.equal((await h.rpc('game_admin_login', { p_passcode: DEV_PASSCODE })).error, 'BAD_PASSCODE');
+    assert.equal((await h.rpc('game_admin_login', { p_passcode: NEW })).ok, true);
+    await h.close();
+  });
+
+  test('group rename/recolour is validated and audited; presence + health appear in the overview', async () => {
+    const { h, players } = await setup();
+    await h.start();
+    assert.equal((await h.rpc('game_admin_group_update', { p_token: h.adminToken, p_event: 'demo', p_group_id: 'A', p_name: '红', p_color: 'red' })).error, 'BAD_INPUT');
+    assert.equal((await h.rpc('game_admin_group_update', { p_token: h.adminToken, p_event: 'demo', p_group_id: 'Z', p_name: '红', p_color: '#AA0000' })).error, 'NO_GROUP');
+    assert.equal((await h.rpc('game_admin_group_update', { p_token: h.adminToken, p_event: 'demo', p_group_id: 'A', p_name: '红组', p_color: '#AA0000' })).ok, true);
+    assert.equal((await h.rpc('game_state', { p_event: 'demo' })).groups.find((g) => g.id === 'A').name, '红组');
+    // presence: before any poll nobody is online; after a player polls, they are
+    let ov = await h.overview();
+    assert.equal(ov.health.online_players, 0);
+    await h.rpc('game_player_state', { p_join_token: players[0].join_token });
+    ov = await h.overview();
+    assert.equal(ov.health.online_players, 1);
+    assert.ok(ov.participants[0].age_s <= 5);
+    assert.equal(ov.health.total_players, 5);
+    // health counts scan outcomes of the last minutes
+    await h.rpc('game_claim', { p_join_token: players[0].join_token, p_code: 'nonsense', p_request_id: rid(), p_generation: ov.state.generation });
+    ov = await h.overview();
+    assert.equal(ov.health.outcomes_10m.invalid_code, 1);
+    // manual snapshot
+    assert.equal((await h.rpc('game_admin_snapshot', { p_token: h.adminToken, p_event: 'demo', p_reason: 'before the finale' })).ok, true);
+    assert.ok((await h.overview()).snapshots.some((s) => s.reason === 'before the finale'));
     await h.close();
   });
 });

@@ -59,6 +59,15 @@ export const api = {
       rpc('game_admin_update_participant', { p_token: t, p_event: event, p_seq: seq, p_name: name, p_clue: clue || null, p_age_band: ageBand || null }),
     setConfig: (t, event, showNames, showTargets) =>
       rpc('game_admin_set_config', { p_token: t, p_event: event, p_show_names: showNames, p_show_targets: showTargets }),
+    claimFor: (t, event, pieceNo, seq, note) =>
+      rpc('game_admin_claim_for', { p_token: t, p_event: event, p_piece_no: pieceNo, p_player_seq: seq, p_note: note || null }),
+    regenJoin: (t, event, seq) => rpc('game_admin_regen_join', { p_token: t, p_event: event, p_seq: seq }),
+    regenQr: (t, event, pieceNo) => rpc('game_admin_regen_qr', { p_token: t, p_event: event, p_piece_no: pieceNo }),
+    screen: (t, event, action, payload) => rpc('game_admin_screen', { p_token: t, p_event: event, p_action: action, p_payload: payload || {} }),
+    groupUpdate: (t, event, id, name, color) => rpc('game_admin_group_update', { p_token: t, p_event: event, p_group_id: id, p_name: name, p_color: color }),
+    snapshot: (t, event, reason) => rpc('game_admin_snapshot', { p_token: t, p_event: event, p_reason: reason || 'manual' }),
+    restore: (t, event, id, confirm) => rpc('game_admin_restore', { p_token: t, p_event: event, p_snapshot_id: id, p_confirm: confirm }),
+    changePasscode: (t, oldPass, newPass) => rpc('game_admin_change_passcode', { p_token: t, p_old: oldPass, p_new: newPass }),
     initDemo: (t, seed, confirm) => rpc('game_admin_init_demo', { p_token: t, p_seed: seed || '', p_confirm: confirm }),
     initFormal: (t, groups, roster, positions, seed, confirm, name) =>
       rpc('game_admin_init_formal', { p_token: t, p_groups: groups, p_roster: roster, p_positions: positions, p_seed: seed || '', p_confirm: confirm, p_name: name || 'Formal Event' }, { timeoutMs: 30000 }),

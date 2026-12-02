@@ -37,6 +37,23 @@ body.done #progress { opacity: 0; pointer-events: none; }
 #verse p { margin: 0; font-size: 40px; font-weight: 300; letter-spacing: .1em; color: var(--white); text-shadow: 0 0 36px rgba(235,199,139,.3), 0 2px 18px rgba(8,12,18,.8); }
 #verse cite { display: block; margin-top: 18px; font-style: normal; font-size: 24px; letter-spacing: .3em; color: var(--gold2); }
 
+/* host remote control: announcement, countdown, rehearsal preview */
+.host-banner { position: absolute; left: 50%; top: 50%; max-width: 1200px; transform: translate(-50%, -50%) scale(.98); padding: 34px 64px; text-align: center;
+  font-size: 56px; font-weight: 300; letter-spacing: .1em; line-height: 1.5; color: var(--white); border-radius: 28px; opacity: 0; pointer-events: none;
+  background: rgba(16,25,35,.72); border: 1px solid rgba(235,199,139,.5); backdrop-filter: blur(10px); box-shadow: 0 0 80px rgba(213,172,112,.18);
+  transition: opacity 1.4s ease, transform 1.4s ease; z-index: 6; }
+.host-banner.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.timer { position: absolute; left: 110px; top: 272px; width: 360px; }
+.timer[hidden] { display: none; }
+.timer .t-label { font-size: 16px; letter-spacing: .4em; color: var(--gold); opacity: .85; min-height: 22px; }
+.timer .t-time { font-size: 60px; font-weight: 200; line-height: 1.1; color: var(--white); font-variant-numeric: tabular-nums; text-shadow: 0 0 30px rgba(235,199,139,.25); }
+.timer .t-bar { height: 3px; background: rgba(184,174,156,.2); border-radius: 3px; margin-top: 10px; overflow: hidden; }
+.timer .t-bar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #D5AC70, #FFF0D6); transform-origin: 0 0; }
+.timer.low .t-time { color: #F2C1B4; }
+.preview-chip { position: absolute; right: 110px; top: 28px; padding: 6px 16px; border-radius: 999px; font-size: 15px; letter-spacing: .12em; color: var(--gold2);
+  border: 1px dashed rgba(235,199,139,.6); background: rgba(16,25,35,.6); z-index: 6; }
+.preview-chip[hidden] { display: none; }
+
 #credit { position: absolute; left: 110px; right: 110px; bottom: 34px; font-size: 13px; letter-spacing: .06em; color: var(--cream); opacity: .38; text-align: center; }
 
 #banner { position: fixed; top: 22px; left: 50%; transform: translateX(-50%); z-index: 30; padding: 12px 26px; border-radius: 999px; font-size: 20px; letter-spacing: .06em;

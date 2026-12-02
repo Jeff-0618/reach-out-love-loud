@@ -35,7 +35,8 @@ create table if not exists game.game_sessions (
   version            bigint  not null default 1,
   started_at         timestamptz,
   completed_at       timestamptz,
-  config             jsonb not null default '{}'::jsonb,
+  config             jsonb not null default '{}'::jsonb,   -- show_names, show_targets
+  screen             jsonb not null default '{}'::jsonb,   -- host remote control of the big screen (banner/spotlight/timer/preview/replay)
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now()
 );
@@ -62,6 +63,7 @@ create table if not exists game.participants (
   holder_piece_id   uuid,                           -- piece this person holds
   target_player_id  uuid,                           -- person this participant should look for
   auth_ref          text,                           -- reserved: external identity reference
+  last_seen         timestamptz,                    -- last time this player's phone polled the server
   created_at        timestamptz not null default now(),
   unique (event_id, seq),
   unique (event_id, participant_code),
@@ -159,6 +161,19 @@ create table if not exists game.screen_heartbeats (
   primary key (event_id, screen_id)
 );
 
+-- progress snapshots: taken automatically before every reset / restore, so a mistaken reset can be undone
+create table if not exists game.snapshots (
+  id          bigint generated always as identity primary key,
+  event_id    uuid not null references game.events(id) on delete cascade,
+  generation  integer not null,
+  reason      text not null,
+  status      text not null,
+  pieces      jsonb not null,            -- [{piece_no, claimed_at, claimed_by_seq, via}]
+  taken_at    timestamptz not null default now()
+);
+create index if not exists snapshots_event on game.snapshots (event_id, id desc);
+
+alter table game.snapshots          enable row level security;
 alter table game.events             enable row level security;
 alter table game.game_sessions      enable row level security;
 alter table game.groups             enable row level security;
@@ -252,6 +267,25 @@ language sql set search_path = '' as $$
   values (p_event, p_gen, p_piece.id, p_piece.piece_no, p_me.id, p_me.seq,
           p_me.display_name, p_me.group_id, p_outcome, p_request, coalesce(p_detail,'{}'::jsonb))
 $$;
+
+create or replace function game.take_snapshot(p_event uuid, p_reason text) returns bigint
+language plpgsql set search_path = '' as $$
+declare s game.game_sessions; v_id bigint;
+begin
+  select * into s from game.game_sessions where event_id = p_event;
+  insert into game.snapshots(event_id, generation, reason, status, pieces)
+  select p_event, s.active_generation, left(coalesce(p_reason, ''), 80), s.status,
+         coalesce(jsonb_agg(jsonb_build_object('piece_no', p.piece_no, 'claimed_at', p.claimed_at,
+                  'claimed_by_seq', c.seq, 'via', p.claimed_via) order by p.piece_no)
+                  filter (where p.status = 'claimed'), '[]'::jsonb)
+    from game.puzzle_pieces p left join game.participants c on c.id = p.claimed_by
+   where p.event_id = p_event
+  returning id into v_id;
+  delete from game.snapshots
+   where event_id = p_event
+     and id not in (select id from game.snapshots where event_id = p_event order by id desc limit 30);
+  return v_id;
+end $$;
 
 -- --------------------------------------------------------- validation
 create or replace function game.validate_event(p_event uuid) returns jsonb
@@ -390,7 +424,7 @@ begin
     update game.events set name = p_name where id = v_event;
     update game.game_sessions
        set mode = p_mode, status = 'lobby', started_at = null, completed_at = null,
-           active_generation = active_generation + 1,
+           active_generation = active_generation + 1, screen = '{}'::jsonb,
            config = coalesce(p_config, '{}'::jsonb), updated_at = now()
      where event_id = v_event;
   end if;
@@ -493,6 +527,7 @@ begin
     'total', v_total, 'claimed', v_claimed,
     'started_at', s.started_at, 'completed_at', s.completed_at,
     'server_time', now(),
+    'screen', s.screen,
     'groups', coalesce((
         select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'color', g.color,
                  'needed', x.needed, 'claimed', x.claimed) order by g.sort_order, g.id)
@@ -566,6 +601,10 @@ begin
   select * into s from game.game_sessions where event_id = me.event_id;
   select * into g from game.groups where event_id = me.event_id and id = me.group_id;
   select * into hp from game.puzzle_pieces where id = me.holder_piece_id;
+  -- presence (host console shows who is online); throttled to one write per 8 s per player
+  if me.last_seen is null or me.last_seen < now() - interval '8 seconds' then
+    update game.participants set last_seen = now() where id = me.id;
+  end if;
   select dn into v_claimer from (select display_name as dn from game.participants where id = hp.claimed_by) z;
   v_show_targets := coalesce((s.config->>'show_targets')::boolean, false);
 
@@ -780,7 +819,12 @@ begin
       select jsonb_agg(jsonb_build_object(
                'seq', p.seq, 'code', p.participant_code, 'name', p.display_name, 'group', p.group_id,
                'age_band', p.age_band, 'clue', p.clue, 'join_token', p.join_token,
-               'holder_piece_no', hp.piece_no, 'target_name', t.display_name, 'target_seq', t.seq) order by p.seq)
+               'holder_piece_no', hp.piece_no, 'target_name', t.display_name, 'target_seq', t.seq,
+               'last_seen', p.last_seen,
+               'age_s', case when p.last_seen is null then null else extract(epoch from (now() - p.last_seen))::int end,
+               'scans', (select count(*) from game.claims k where k.scanner_player_id = p.id),
+               'claimed_by_me', (select count(*) from game.claims k where k.scanner_player_id = p.id
+                                  and k.outcome in ('success','admin_claim') and not k.superseded)) order by p.seq)
         from game.participants p
         left join game.puzzle_pieces hp on hp.id = p.holder_piece_id
         left join game.participants t on t.id = p.target_player_id
@@ -814,6 +858,19 @@ begin
         from game.screen_heartbeats h where h.event_id = v_event
          and h.last_seen > now() - interval '1 hour'), '[]'::jsonb),
     'validation', game.validate_event(v_event),
+    'screen', (select screen from game.game_sessions where event_id = v_event),
+    'health', jsonb_build_object(
+        'outcomes_10m', coalesce((select jsonb_object_agg(z.outcome, z.n) from (
+              select outcome, count(*) as n from game.claims
+               where event_id = v_event and created_at > now() - interval '10 minutes' group by outcome) z), '{}'::jsonb),
+        'last_success_at', (select max(created_at) from game.claims
+                             where event_id = v_event and outcome in ('success','admin_claim') and not superseded),
+        'online_players', (select count(*) from game.participants where event_id = v_event and last_seen > now() - interval '20 seconds'),
+        'total_players', (select count(*) from game.participants where event_id = v_event)),
+    'snapshots', coalesce((
+      select jsonb_agg(jsonb_build_object('id', sn.id, 'at', sn.taken_at, 'reason', sn.reason,
+               'generation', sn.generation, 'claimed', jsonb_array_length(sn.pieces)) order by sn.id desc)
+        from (select * from game.snapshots where event_id = v_event order by id desc limit 15) sn), '[]'::jsonb),
     'server_time', now());
 end $$;
 
@@ -853,25 +910,26 @@ end $$;
 -- Reset progress (keep identities/QR) or fully re-initialise. Requires typed confirmation.
 create or replace function public.game_admin_reset(p_token text, p_event text, p_confirm text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_event uuid; s game.game_sessions; v_cleared int;
+declare v_event uuid; s game.game_sessions; v_cleared int; v_snap bigint;
 begin
   if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
   if p_confirm is distinct from 'RESET' then return jsonb_build_object('ok', false, 'error', 'CONFIRM_REQUIRED'); end if;
   select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
   if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
   select * into s from game.game_sessions where event_id = v_event for update;
+  v_snap := game.take_snapshot(v_event, 'before reset (auto)');          -- undo safety net
   update game.claims set superseded = true
    where event_id = v_event and outcome in ('success','admin_claim') and not superseded;
   update game.puzzle_pieces set status = 'available', claimed_at = null, claimed_by = null, claimed_via = null
    where event_id = v_event and status = 'claimed';
   get diagnostics v_cleared = row_count;
   update game.game_sessions
-     set status = 'lobby', started_at = null, completed_at = null,
+     set status = 'lobby', started_at = null, completed_at = null, screen = '{}'::jsonb,
          active_generation = active_generation + 1
    where event_id = v_event;
   perform game.audit(v_event, 'reset_progress',
          jsonb_build_object('cleared_pieces', v_cleared, 'old_generation', s.active_generation,
-                            'new_generation', s.active_generation + 1));
+                            'new_generation', s.active_generation + 1, 'snapshot_id', v_snap));
   perform game.bump(v_event);
   return game.state_json(v_event);
 end $$;
@@ -999,6 +1057,240 @@ begin
   perform game.audit(v_event, 'init_formal',
          jsonb_build_object('participants', jsonb_array_length(p_roster), 'groups', jsonb_array_length(p_groups)));
   return jsonb_build_object('ok', true, 'validation', v_res->'validation', 'state', game.state_json(v_event));
+end $$;
+
+-- =====================================================================
+-- HOST CONSOLE: hands-on intervention tools (all admin-session protected, all audited)
+-- =====================================================================
+
+-- "The player scanned but nothing lit up": the host lights a piece ON BEHALF of a player.
+-- Recorded as an admin_claim attributed to that player; the group rule is NOT enforced (host override)
+-- but a mismatch is reported back so the UI can warn.
+create or replace function public.game_admin_claim_for(
+  p_token text, p_event text, p_piece_no integer, p_player_seq integer, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_event uuid; s game.game_sessions; pc game.puzzle_pieces; me game.participants;
+  v_total int; v_claimed int; v_mismatch boolean;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  select * into s from game.game_sessions where event_id = v_event for update;
+  select * into pc from game.puzzle_pieces where event_id = v_event and piece_no = p_piece_no for update;
+  if pc.id is null then return jsonb_build_object('ok', false, 'error', 'NO_PIECE'); end if;
+  select * into me from game.participants where event_id = v_event and seq = p_player_seq;
+  if me.id is null then return jsonb_build_object('ok', false, 'error', 'NO_PARTICIPANT'); end if;
+  if pc.status = 'claimed' then return jsonb_build_object('ok', false, 'error', 'ALREADY_CLAIMED'); end if;
+  v_mismatch := pc.owner_group_id <> me.group_id or pc.holder_player_id = me.id;
+
+  update game.puzzle_pieces
+     set status = 'claimed', claimed_at = now(), claimed_by = me.id, claimed_via = 'admin' where id = pc.id;
+  insert into game.claims(event_id, generation, piece_id, piece_no, scanner_player_id, scanner_seq,
+                          scanner_name, scanner_group_id, outcome, detail)
+  values (v_event, s.active_generation, pc.id, pc.piece_no, me.id, me.seq, me.display_name, me.group_id,
+          'admin_claim', jsonb_build_object('note', left(coalesce(p_note, ''), 200), 'group_mismatch', v_mismatch));
+  select count(*), count(*) filter (where status = 'claimed') into v_total, v_claimed
+    from game.puzzle_pieces where event_id = v_event;
+  if v_claimed >= v_total then
+    update game.game_sessions set status = 'completed', completed_at = now() where event_id = v_event;
+  end if;
+  perform game.audit(v_event, 'claim_for', jsonb_build_object('piece_no', pc.piece_no, 'player_seq', me.seq,
+         'player', me.display_name, 'group_mismatch', v_mismatch, 'note', left(coalesce(p_note, ''), 200)));
+  perform game.bump(v_event);
+  return game.state_json(v_event) || jsonb_build_object('group_mismatch', v_mismatch);
+end $$;
+
+-- Lost phone / leaked link: issue a NEW personal join link (the old one stops working immediately).
+create or replace function public.game_admin_regen_join(p_token text, p_event text, p_seq integer) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_event uuid; v_tok text := game.new_secret(); v_name text;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  update game.participants set join_token = v_tok, last_seen = null
+   where event_id = v_event and seq = p_seq returning display_name into v_name;
+  if v_name is null then return jsonb_build_object('ok', false, 'error', 'NO_PARTICIPANT'); end if;
+  perform game.audit(v_event, 'regen_join', jsonb_build_object('seq', p_seq, 'name', v_name));
+  return jsonb_build_object('ok', true, 'join_token', v_tok);
+end $$;
+
+-- Lost / photographed QR card: issue a NEW QR + short code for one piece (the old ones stop working).
+create or replace function public.game_admin_regen_qr(p_token text, p_event text, p_piece_no integer) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_event uuid; v_code text; v_tries int := 0; v_id uuid;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  loop
+    v_code := game.new_short_code();
+    exit when not exists (select 1 from game.puzzle_pieces where short_code = v_code);
+    v_tries := v_tries + 1; if v_tries > 20 then raise exception 'short code generation failed'; end if;
+  end loop;
+  update game.puzzle_pieces set qr_token = game.new_secret(), short_code = v_code
+   where event_id = v_event and piece_no = p_piece_no returning id into v_id;
+  if v_id is null then return jsonb_build_object('ok', false, 'error', 'NO_PIECE'); end if;
+  perform game.audit(v_event, 'regen_qr', jsonb_build_object('piece_no', p_piece_no));
+  perform game.bump(v_event);
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Remote control of the big screen: banner / spotlight / timer / preview / replay.
+create or replace function public.game_admin_screen(
+  p_token text, p_event text, p_action text, p_payload jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_event uuid; sc jsonb; v_text text; v_secs int; v_no int; v_min int; v_label text;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  select screen into sc from game.game_sessions where event_id = v_event for update;
+  p_payload := coalesce(p_payload, '{}'::jsonb);
+
+  if p_action = 'banner' then
+    v_text := left(btrim(coalesce(p_payload->>'text', '')), 120);
+    if v_text = '' then return jsonb_build_object('ok', false, 'error', 'BAD_TEXT'); end if;
+    v_secs := least(greatest(coalesce((p_payload->>'seconds')::int, 20), 3), 3600);
+    sc := sc || jsonb_build_object('banner', jsonb_build_object(
+            'text', v_text, 'until', now() + make_interval(secs => v_secs),
+            'id', coalesce((sc->'banner'->>'id')::int, 0) + 1));
+  elsif p_action = 'clear_banner' then
+    sc := sc - 'banner';
+  elsif p_action = 'spotlight' then
+    v_no := (p_payload->>'piece_no')::int;
+    if v_no is null then sc := sc - 'spotlight';
+    else
+      if not exists (select 1 from game.puzzle_pieces where event_id = v_event and piece_no = v_no) then
+        return jsonb_build_object('ok', false, 'error', 'NO_PIECE');
+      end if;
+      sc := sc || jsonb_build_object('spotlight', jsonb_build_object(
+              'piece_no', v_no, 'until', now() + interval '25 seconds',
+              'id', coalesce((sc->'spotlight'->>'id')::int, 0) + 1));
+    end if;
+  elsif p_action = 'timer' then
+    v_min := least(greatest(coalesce((p_payload->>'minutes')::int, 10), 1), 180);
+    v_label := left(btrim(coalesce(p_payload->>'label', '')), 40);
+    sc := sc || jsonb_build_object('timer', jsonb_build_object(
+            'label', v_label, 'ends_at', now() + make_interval(mins => v_min), 'total_s', v_min * 60,
+            'id', coalesce((sc->'timer'->>'id')::int, 0) + 1));
+  elsif p_action = 'clear_timer' then
+    sc := sc - 'timer';
+  elsif p_action = 'preview' then
+    sc := sc || jsonb_build_object('preview', coalesce((p_payload->>'on')::boolean, false));
+  elsif p_action = 'replay' then
+    sc := sc || jsonb_build_object('replay', coalesce((sc->>'replay')::int, 0) + 1);
+  else
+    return jsonb_build_object('ok', false, 'error', 'BAD_ACTION');
+  end if;
+
+  update game.game_sessions set screen = sc where event_id = v_event;
+  perform game.audit(v_event, 'screen_' || p_action, p_payload);
+  perform game.bump(v_event);
+  return game.state_json(v_event);
+end $$;
+
+create or replace function public.game_admin_group_update(
+  p_token text, p_event text, p_group_id text, p_name text, p_color text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_event uuid; v_old text;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  if p_name is null or char_length(btrim(p_name)) not between 1 and 30 or p_color !~ '^#[0-9A-Fa-f]{6}$' then
+    return jsonb_build_object('ok', false, 'error', 'BAD_INPUT');
+  end if;
+  select name into v_old from game.groups where event_id = v_event and id = p_group_id;
+  if not found then return jsonb_build_object('ok', false, 'error', 'NO_GROUP'); end if;
+  update game.groups set name = btrim(p_name), color = p_color where event_id = v_event and id = p_group_id;
+  perform game.audit(v_event, 'group_update', jsonb_build_object('group', p_group_id, 'old_name', v_old, 'name', btrim(p_name), 'color', p_color));
+  perform game.bump(v_event);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function public.game_admin_snapshot(p_token text, p_event text, p_reason text default 'manual') returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_event uuid; v_id bigint;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  v_id := game.take_snapshot(v_event, coalesce(nullif(btrim(p_reason), ''), 'manual'));
+  perform game.audit(v_event, 'snapshot', jsonb_build_object('snapshot_id', v_id));
+  return jsonb_build_object('ok', true, 'snapshot_id', v_id);
+end $$;
+
+-- Undo a mistaken reset (or any change): put the pieces back exactly as they were in a snapshot.
+create or replace function public.game_admin_restore(p_token text, p_event text, p_snapshot_id bigint, p_confirm text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_event uuid; s game.game_sessions; snap game.snapshots; r record; v_pid uuid; me game.participants;
+  v_total int; v_claimed int; v_before bigint;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  if p_confirm is distinct from 'RESTORE' then return jsonb_build_object('ok', false, 'error', 'CONFIRM_REQUIRED'); end if;
+  select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
+  if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  select * into snap from game.snapshots where id = p_snapshot_id and event_id = v_event;
+  if not found then return jsonb_build_object('ok', false, 'error', 'NO_SNAPSHOT'); end if;
+  select * into s from game.game_sessions where event_id = v_event for update;
+
+  v_before := game.take_snapshot(v_event, 'before restore #' || p_snapshot_id || ' (auto)');
+  update game.claims set superseded = true
+   where event_id = v_event and generation = s.active_generation
+     and outcome in ('success','admin_claim') and not superseded;
+  update game.puzzle_pieces set status = 'available', claimed_at = null, claimed_by = null, claimed_via = null
+   where event_id = v_event;
+
+  for r in select * from jsonb_to_recordset(snap.pieces)
+             as x(piece_no int, claimed_at timestamptz, claimed_by_seq int, via text)
+  loop
+    select * into me from game.participants where event_id = v_event and seq = r.claimed_by_seq;
+    update game.puzzle_pieces
+       set status = 'claimed', claimed_at = coalesce(r.claimed_at, now()), claimed_by = me.id,
+           claimed_via = coalesce(r.via, 'admin')
+     where event_id = v_event and piece_no = r.piece_no returning id into v_pid;
+    if v_pid is not null then
+      insert into game.claims(event_id, generation, piece_id, piece_no, scanner_player_id, scanner_seq,
+                              scanner_name, scanner_group_id, outcome, detail)
+      values (v_event, s.active_generation, v_pid, r.piece_no, me.id, me.seq, me.display_name, me.group_id,
+              'admin_claim', jsonb_build_object('restored_from_snapshot', p_snapshot_id));
+    end if;
+  end loop;
+
+  select count(*), count(*) filter (where status = 'claimed') into v_total, v_claimed
+    from game.puzzle_pieces where event_id = v_event;
+  update game.game_sessions
+     set status = case when v_claimed >= v_total and v_total > 0 then 'completed' else 'paused' end,
+         completed_at = case when v_claimed >= v_total and v_total > 0 then now() else null end
+   where event_id = v_event;
+  perform game.audit(v_event, 'restore_snapshot', jsonb_build_object('snapshot_id', p_snapshot_id,
+         'restored_pieces', v_claimed, 'safety_snapshot_id', v_before));
+  perform game.bump(v_event);
+  return game.state_json(v_event);
+end $$;
+
+-- Change the admin passcode from the console (needs the current passcode; signs every admin session out).
+create or replace function public.game_admin_change_passcode(p_token text, p_old text, p_new text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare c game.admin_credentials; v_fail int;
+begin
+  if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  select count(*) into v_fail from game.admin_login_failures where at > now() - interval '5 minutes';
+  if v_fail >= 8 then return jsonb_build_object('ok', false, 'error', 'LOCKED'); end if;
+  select * into c from game.admin_credentials where id = 1;
+  if p_old is null or game.hash_token(c.salt || p_old) <> c.passcode_hash then
+    insert into game.admin_login_failures default values;
+    return jsonb_build_object('ok', false, 'error', 'BAD_PASSCODE');
+  end if;
+  if p_new is null or char_length(p_new) < 10 or char_length(p_new) > 200 then
+    return jsonb_build_object('ok', false, 'error', 'WEAK_PASSCODE');
+  end if;
+  perform game.set_admin_passcode(p_new);
+  insert into game.admin_audit(event_id, action, detail) values (null, 'change_passcode', '{}'::jsonb);
+  return jsonb_build_object('ok', true);
 end $$;
 
 -- ------------------------------------------------------------- grants

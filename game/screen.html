@@ -23,6 +23,14 @@
       <p id="status-note" class="note"></p>
     </header>
 
+    <div id="timer" class="timer" hidden aria-live="off">
+      <div class="t-label" id="t-label"></div>
+      <div class="t-time" id="t-time">00:00</div>
+      <div class="t-bar"><i id="t-bar"></i></div>
+    </div>
+    <div id="preview-chip" class="preview-chip" hidden>彩排预览 · 不影响真实进度</div>
+    <div id="host-banner" class="host-banner" role="status" aria-live="polite"><span id="host-banner-text"></span></div>
+
     <aside id="progress" aria-live="polite">
       <div class="label">已点亮</div>
       <div class="count"><span id="p-claimed">0</span><span class="slash">/</span><span id="p-total">–</span></div>

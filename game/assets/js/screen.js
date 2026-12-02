@@ -42,6 +42,14 @@ let latest = null;
 const played = new Set();         // sound dedupe: `${gen}:${no}:${claimed_at}`
 let finale = { shown: false, t0: 0, lift: 0, soundedFor: null };
 let toastTimer = null;
+// host remote control (set from state.screen)
+let clockOffset = 0;                       // server time - local time, so countdowns/banners follow the SERVER clock
+const srvNow = () => Date.now() + clockOffset;
+let previewMode = false;                   // rehearsal: show the finished painting without touching real progress
+let replayCount = null, replayUntil = 0, replayTimer = null;
+let bannerId = null, bannerUntil = 0;
+let timerState = null;
+let spot = null;                           // {no, until, id, t0}
 const particles = [];
 const motes = Array.from({ length: 26 }, () => ({ x: Math.random() * 1920, y: Math.random() * 1080, v: 4 + Math.random() * 9, s: 0.8 + Math.random() * 1.4, ph: Math.random() * 6.28, a: 0.15 + Math.random() * 0.3 }));
 
@@ -78,6 +86,8 @@ function applyState(s) {
   latest = s;
   if (!s.ok) { showNoEvent(s); return; }
   hideBanner('noevent');
+  clockOffset = Date.parse(s.server_time) - Date.now();
+  previewMode = !!(s.screen && s.screen.preview);
   // The piece layout (count / seed positions) changing means a different puzzle -> rebuild instantly.
   // A new generation with the SAME layout (admin reset) keeps the animation state so lit areas fade out gently.
   const layoutChanged = first || indexByNo.size !== s.pieces.length
@@ -90,9 +100,12 @@ function applyState(s) {
   const serverNow = Date.parse(s.server_time);
   const now = performance.now();
   let startedSomething = false;
+  const replaying = now < replayUntil;               // a host-triggered replay owns the animation state for a moment
   for (const p of s.pieces) {
     const i = indexByNo.get(p.no); const a = anims[i];
-    const lit = p.status === 'claimed';
+    pieceInfo[i].order = p.order || 0;
+    if (replaying) continue;
+    const lit = previewMode || p.status === 'claimed';
     if (lit) {
       const key = `${s.generation}:${p.no}:${p.claimed_at}`;
       if (a.to !== 1 || a.key !== key) {
@@ -121,22 +134,93 @@ function applyState(s) {
   statusNote(s);
 
   // completion / finale
-  const complete = s.total > 0 && s.claimed >= s.total;
-  if (complete && !finale.shown) {
-    finale.shown = true;
-    if (instant) { finale.t0 = now - 20000; finale.lift = 1; finale.soundedFor = `${s.generation}`; }
-    else {
-      finale.t0 = now + (startedSomething ? 2300 : 400);
-      if (finale.soundedFor !== `${s.generation}`) {
-        finale.soundedFor = `${s.generation}`;
-        setTimeout(() => { if (!audio.finale()) soundBlockedHint(); }, Math.max(0, finale.t0 - now));
+  const realComplete = s.total > 0 && s.claimed >= s.total;
+  const complete = realComplete || previewMode;
+  const fkey = realComplete ? `${s.generation}` : `${s.generation}:preview`;
+  if (!replaying) {
+    if (complete && !finale.shown) {
+      finale.shown = true;
+      if (instant) { finale.t0 = now - 20000; finale.lift = 1; finale.soundedFor = fkey; }
+      else {
+        finale.t0 = now + (startedSomething ? 2300 : 400);
+        if (finale.soundedFor !== fkey) {
+          finale.soundedFor = fkey;
+          setTimeout(() => { if (!audio.finale()) soundBlockedHint(); }, Math.max(0, finale.t0 - now));
+        }
       }
+    } else if (!complete && finale.shown) {
+      finale.shown = false; finale.t0 = now; finale.soundedFor = null;
     }
-  } else if (!complete && finale.shown) {
-    finale.shown = false; finale.t0 = now; finale.soundedFor = null;
+  } else {
+    clearTimeout(replayTimer);                      // reconcile with the newest server state once the replay is over
+    replayTimer = setTimeout(() => applyState(latest), Math.max(50, replayUntil - now + 100));
   }
   first = false; needsPaint = true; skyDirty = true;
+  applyScreen(s.screen || {}, instant);
 }
+
+// ------------------------------------------------------------ host remote control
+function applyScreen(sc, initial) {
+  const now = srvNow();
+  // announcement banner
+  const b = sc.banner;
+  if (b && Date.parse(b.until) > now) {
+    if (bannerId !== b.id) {
+      bannerId = b.id; bannerUntil = Date.parse(b.until);
+      $('#host-banner-text').textContent = b.text;
+      requestAnimationFrame(() => $('#host-banner').classList.add('on'));
+    } else bannerUntil = Date.parse(b.until);
+  } else if (!b && bannerId !== null) { bannerId = null; bannerUntil = 0; $('#host-banner').classList.remove('on'); }
+  // countdown timer
+  timerState = sc.timer ? { ...sc.timer, ends: Date.parse(sc.timer.ends_at) } : null;
+  // spotlight on one piece
+  if (sc.spotlight && Date.parse(sc.spotlight.until) > now) {
+    if (!spot || spot.id !== sc.spotlight.id) spot = { no: sc.spotlight.piece_no, id: sc.spotlight.id, until: Date.parse(sc.spotlight.until), t0: performance.now() };
+  } else spot = null;
+  // rehearsal chip
+  $('#preview-chip').hidden = !previewMode;
+  // replay request
+  const r = sc.replay || 0;
+  if (replayCount === null) replayCount = r;
+  else if (r !== replayCount) { replayCount = r; if (!initial) replay(); }
+}
+
+/** Host pressed "replay": dim the lit areas softly, then bring them back one by one (with the bells). */
+function replay() {
+  const now = performance.now();
+  const lit = anims.map((a, i) => ({ a, i })).filter((x) => x.a.to === 1).sort((x, y) => (pieceInfo[x.i].order || 0) - (pieceInfo[y.i].order || 0));
+  if (!lit.length) return;
+  const gap = calm ? 500 : 900;
+  replayUntil = now + 1100 + lit.length * gap + 2200;
+  const wasFinale = finale.shown;
+  lit.forEach(({ a }) => { a.from = a.p; a.to = 0; a.t0 = now; a.dur = 900; a.glow = false; });
+  if (wasFinale) { finale.shown = false; finale.t0 = now; }
+  lit.forEach(({ a, i }, k) => setTimeout(() => {
+    const t = performance.now();
+    a.from = a.p; a.to = 1; a.t0 = t; a.dur = calm ? 1300 : 1900; a.glow = !calm;
+    if (!calm) burst(i, a.dur);
+    if (!audio.chime(k + 1)) soundBlockedHint();
+    needsPaint = true;
+  }, 1100 + k * gap));
+  if (wasFinale) setTimeout(() => {
+    finale.shown = true; finale.t0 = performance.now(); if (!audio.finale()) soundBlockedHint();
+  }, 1100 + lit.length * gap + 1200);
+}
+
+function tickHostWidgets() {
+  const now = srvNow();
+  if (bannerId !== null && bannerUntil && now > bannerUntil) { $('#host-banner').classList.remove('on'); bannerUntil = 0; }
+  const tEl = $('#timer');
+  if (timerState && now < timerState.ends + 15000) {
+    const left = Math.max(0, Math.ceil((timerState.ends - now) / 1000));
+    tEl.hidden = false;
+    $('#t-label').textContent = left === 0 ? '时间到' : (timerState.label || '');
+    $('#t-time').textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0');
+    $('#t-bar').style.transform = `scaleX(${Math.max(0, Math.min(1, (timerState.ends - now) / (timerState.total_s * 1000)))})`;
+    tEl.classList.toggle('low', left <= 60);
+  } else tEl.hidden = true;
+}
+setInterval(tickHostWidgets, 250);
 
 function statusNote(s) {
   const n = $('#status-note');
@@ -230,6 +314,28 @@ function frame(now) {
       fx.fillStyle = `rgba(255,244,214,${0.85 * a})`; fx.beginPath(); fx.arc(p.x, p.y, p.s, 0, 6.283); fx.fill();
     }
     fx.globalCompositeOperation = 'source-over';
+  }
+
+  // host spotlight: a soft warm ring on one piece (static when "calm")
+  if (spot) {
+    const remaining = (spot.until - srvNow()) / 1000;
+    const idx = indexByNo.get(spot.no);
+    if (remaining <= 0 || idx === undefined) spot = null;
+    else {
+      const t = (now - spot.t0) / 1000, pi = pieceInfo[idx];
+      const cx = PAINT.left + pi.x * PAINT.w, cy = PAINT.top + pi.y * PAINT.h;
+      const k = Math.min(1, t / 0.7) * Math.min(1, remaining / 1.5);
+      const pulse = calm ? 0 : Math.sin(t * 2.2);
+      fx.globalCompositeOperation = 'lighter';
+      const rg = fx.createRadialGradient(cx, cy, 0, cx, cy, 210 + 24 * pulse);
+      rg.addColorStop(0, `rgba(255,224,170,${0.30 * k})`); rg.addColorStop(1, 'rgba(255,224,170,0)');
+      fx.fillStyle = rg; fx.beginPath(); fx.arc(cx, cy, 240, 0, 6.283); fx.fill();
+      fx.strokeStyle = `rgba(255,236,196,${0.85 * k})`; fx.lineWidth = 3;
+      fx.beginPath(); fx.arc(cx, cy, 74 + 8 * pulse, 0, 6.283); fx.stroke();
+      fx.strokeStyle = `rgba(255,236,196,${0.35 * k})`; fx.lineWidth = 1.5;
+      fx.beginPath(); fx.arc(cx, cy, 104 + 12 * pulse, 0, 6.283); fx.stroke();
+      fx.globalCompositeOperation = 'source-over';
+    }
   }
 }
 
@@ -342,5 +448,7 @@ window.__screen = {
   get lit() { return anims.filter((a) => a.p >= 1).length; }, get progress() { return anims.map((a) => +a.p.toFixed(3)); },
   get finale() { return { shown: finale.shown }; }, get calm() { return calm; },
   get played() { return [...played]; }, get audioState() { return audio.ctx ? audio.ctx.state : 'none'; },
+  get preview() { return previewMode; }, get spot() { return spot && { no: spot.no }; }, get banner() { return bannerId; },
+  get timer() { return timerState && { label: timerState.label }; },
   audio,
 };
