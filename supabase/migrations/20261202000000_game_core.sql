@@ -70,6 +70,19 @@ create table if not exists game.participants (
   foreign key (event_id, group_id) references game.groups(event_id, id)
 );
 
+-- a player may type their own name on first visit; until then the roster placeholder is shown
+alter table game.participants add column if not exists name_set boolean not null default false;
+
+-- PERMANENT SEAT KEYS: the secrets printed on the physical cards.  Seat N always owns the same login QR and the same puzzle QR,
+-- whatever the host does later (reset, change group sizes/count, re-initialise).  Only an explicit, typed "REGEN" replaces one.
+create table if not exists game.seat_keys (
+  seat        integer primary key check (seat between 1 and 400),
+  join_token  text not null unique,          -- encoded in the personal LOGIN QR
+  qr_token    text not null unique,          -- encoded in the PUZZLE QR the seat's holder shows to others
+  short_code  text not null unique,          -- typed fallback for the puzzle QR
+  created_at  timestamptz not null default now()
+);
+
 create table if not exists game.puzzle_pieces (
   id               uuid primary key default gen_random_uuid(),
   event_id         uuid not null references game.events(id) on delete cascade,
@@ -173,6 +186,7 @@ create table if not exists game.snapshots (
 );
 create index if not exists snapshots_event on game.snapshots (event_id, id desc);
 
+alter table game.seat_keys          enable row level security;
 alter table game.snapshots          enable row level security;
 alter table game.events             enable row level security;
 alter table game.game_sessions      enable row level security;
@@ -209,6 +223,34 @@ begin
     out := out || substr(alphabet, (get_byte(b, i) % 32) + 1, 1);
   end loop;
   return out;
+end $$;
+
+-- 32 lowercase hex chars (122 random bits) - short enough for a clean, easily scanned printed QR
+create or replace function game.new_token32() returns text
+language sql volatile set search_path = '' as
+$$ select replace(gen_random_uuid()::text, '-', '') $$;
+
+-- Create the permanent keys of seats 1..p_n that do not exist yet. Existing seats are NEVER modified.
+create or replace function game.ensure_seat_keys(p_n integer) returns integer
+language plpgsql set search_path = '' as $$
+declare s int; v_code text; v_tries int; v_made int := 0;
+begin
+  if p_n is null or p_n < 1 or p_n > 400 then raise exception 'seat count must be 1..400'; end if;
+  for s in 1 .. p_n loop
+    if exists (select 1 from game.seat_keys where seat = s) then continue; end if;
+    v_tries := 0;
+    loop
+      v_code := game.new_short_code();
+      exit when not exists (select 1 from game.puzzle_pieces where short_code = v_code)
+            and not exists (select 1 from game.seat_keys where short_code = v_code);
+      v_tries := v_tries + 1;
+      if v_tries > 20 then raise exception 'could not generate unique short code'; end if;
+    end loop;
+    insert into game.seat_keys(seat, join_token, qr_token, short_code)
+    values (s, game.new_token32(), game.new_token32(), v_code);
+    v_made := v_made + 1;
+  end loop;
+  return v_made;
 end $$;
 
 create or replace function game.set_admin_passcode(p_passcode text) returns void
@@ -402,7 +444,7 @@ declare
   v_group_order text[]; v_slots text[] := '{}'; v_holders uuid[] := '{}';
   v_ids uuid[]; v_pids uuid[]; v_piece_no int[]; v_owner text; v_idx int;
   r record; v_code text; v_tries int; v_piece_id uuid; v_validation jsonb;
-  v_pos jsonb;
+  v_pos jsonb; v_fixed boolean; v_name text; v_qr text;
 begin
   if p_mode not in ('demo','formal') then raise exception 'bad mode'; end if;
   v_n := coalesce(jsonb_array_length(p_roster), 0);
@@ -435,15 +477,22 @@ begin
   select v_event, g->>'id', coalesce(g->>'name', g->>'id'), coalesce(g->>'color', '#D5AC70'), (o - 1)::int
     from jsonb_array_elements(p_groups) with ordinality as t(g, o);
 
-  -- participants (random join tokens) ; seq = roster order
+  -- FORMAL events use the permanent seat keys (printed cards stay valid); the demo uses throw-away random secrets.
+  v_fixed := (p_mode = 'formal');
+  if v_fixed then perform game.ensure_seat_keys(v_n); end if;
+
+  -- participants ; seq = roster order = seat number. A roster entry may omit the name (placeholder "玩家 NN", the player types their own).
   for r in select e as p, o as ord from jsonb_array_elements(p_roster) with ordinality as t(e, o) loop
     if not exists (select 1 from game.groups where event_id = v_event and id = r.p->>'group') then
       raise exception 'roster entry % references unknown group %', r.ord, r.p->>'group';
     end if;
-    insert into game.participants(event_id, seq, display_name, group_id, participant_code, age_band, clue, join_token)
-    values (v_event, r.ord::int, btrim(r.p->>'name'), r.p->>'group', 'P' || lpad(r.ord::text, 2, '0'),
+    v_name := nullif(btrim(coalesce(r.p->>'name', '')), '');
+    insert into game.participants(event_id, seq, display_name, name_set, group_id, participant_code, age_band, clue, join_token)
+    values (v_event, r.ord::int, coalesce(v_name, '玩家 ' || lpad(r.ord::text, 2, '0')),
+            coalesce((r.p->>'name_set')::boolean, v_name is not null),
+            r.p->>'group', 'P' || lpad(r.ord::text, 2, '0'),
             nullif(btrim(coalesce(r.p->>'age_band','')), ''), nullif(btrim(coalesce(r.p->>'clue','')), ''),
-            game.new_secret());
+            case when v_fixed then (select k.join_token from game.seat_keys k where k.seat = r.ord::int) else game.new_secret() end);
   end loop;
 
   -- grouped holder order (deterministic from seed)
@@ -471,14 +520,23 @@ begin
     v_owner := v_slots[((v_idx - 1 + v_k) % v_n) + 1];
     v_pos := p_positions -> (v_piece_no[v_idx] - 1);
     v_tries := 0;
-    loop
-      v_code := game.new_short_code();
-      exit when not exists (select 1 from game.puzzle_pieces where short_code = v_code);
-      v_tries := v_tries + 1;
-      if v_tries > 20 then raise exception 'could not generate unique short code'; end if;
-    end loop;
+    if v_fixed then
+      -- the puzzle QR belongs to the SEAT of the person who carries it, never to the (re-shuffled) piece number
+      select k.qr_token, k.short_code into v_qr, v_code
+        from game.seat_keys k join game.participants h on h.seq = k.seat
+       where h.id = v_holders[v_idx];
+    else
+      v_qr := game.new_secret();
+      loop
+        v_code := game.new_short_code();
+        exit when not exists (select 1 from game.puzzle_pieces where short_code = v_code)
+              and not exists (select 1 from game.seat_keys where short_code = v_code);
+        v_tries := v_tries + 1;
+        if v_tries > 20 then raise exception 'could not generate unique short code'; end if;
+      end loop;
+    end if;
     insert into game.puzzle_pieces(event_id, piece_no, owner_group_id, holder_player_id, qr_token, short_code, position)
-    values (v_event, v_piece_no[v_idx], v_owner, v_holders[v_idx], game.new_secret(), v_code,
+    values (v_event, v_piece_no[v_idx], v_owner, v_holders[v_idx], v_qr, v_code,
             jsonb_build_object('x', (v_pos->>'x')::numeric, 'y', (v_pos->>'y')::numeric))
     returning id into v_piece_id;
     update game.participants set holder_piece_id = v_piece_id where id = v_holders[v_idx];
@@ -636,7 +694,7 @@ begin
   v_state := game.state_json(me.event_id);
   return jsonb_build_object(
     'ok', true,
-    'me', jsonb_build_object('name', me.display_name, 'seq', me.seq, 'code', me.participant_code,
+    'me', jsonb_build_object('name', me.display_name, 'name_set', me.name_set, 'seq', me.seq, 'code', me.participant_code,
                              'age_band', me.age_band,
                              'group', jsonb_build_object('id', g.id, 'name', g.name, 'color', g.color)),
     'event', v_state->'event', 'mode', s.mode, 'status', s.status,
@@ -721,8 +779,8 @@ begin
              'claimed', v_claimed, 'total', v_total);
   end if;
 
-  -- 3. code must identify a piece of THIS event
-  if char_length(v_tok) = 64 then
+  -- 3. code must identify a piece of THIS event (64-char random token, or the 32-char permanent seat token, or the 8-char short code)
+  if char_length(v_tok) in (32, 64) then
     select * into pc from game.puzzle_pieces where event_id = me.event_id and qr_token = v_tok;
   elsif char_length(v_short) = 8 then
     select * into pc from game.puzzle_pieces where event_id = me.event_id and short_code = v_short;
@@ -781,6 +839,29 @@ begin
            'completed', v_done, 'generation', s.active_generation, 'version', s.version, 'replayed', false);
 end $$;
 
+-- Player: type / change my own display name (1-20 characters). Authorised only by the personal join token.
+create or replace function public.game_set_name(p_join_token text, p_name text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare me game.participants; v_name text; v_recent int;
+begin
+  if p_join_token is null or char_length(p_join_token) < 20 or char_length(p_join_token) > 200 then
+    return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
+  end if;
+  select * into me from game.participants where join_token = p_join_token;
+  if not found then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
+  v_name := btrim(regexp_replace(regexp_replace(coalesce(p_name, ''), '[[:cntrl:]]+', ' ', 'g'), '\s+', ' ', 'g'));
+  if char_length(v_name) not between 1 and 20 then return jsonb_build_object('ok', false, 'error', 'BAD_NAME'); end if;
+  select count(*) into v_recent from game.admin_audit
+   where event_id = me.event_id and actor = 'player' and action = 'player_set_name'
+     and (detail->>'seq')::int = me.seq and created_at > now() - interval '10 minutes';
+  if v_recent >= 10 then return jsonb_build_object('ok', false, 'error', 'RATE_LIMITED'); end if;
+  update game.participants set display_name = v_name, name_set = true where id = me.id;
+  insert into game.admin_audit(event_id, actor, action, detail)
+  values (me.event_id, 'player', 'player_set_name', jsonb_build_object('seq', me.seq, 'old', me.display_name, 'new', v_name));
+  perform game.bump(me.event_id);
+  return jsonb_build_object('ok', true, 'name', v_name);
+end $$;
+
 -- ----------------------------------------------------------- admin API
 create or replace function public.game_admin_login(p_passcode text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
@@ -836,7 +917,7 @@ begin
     'config', (select config from game.game_sessions where event_id = v_event),
     'participants', coalesce((
       select jsonb_agg(jsonb_build_object(
-               'seq', p.seq, 'code', p.participant_code, 'name', p.display_name, 'group', p.group_id,
+               'seq', p.seq, 'code', p.participant_code, 'name', p.display_name, 'name_set', p.name_set, 'group', p.group_id,
                'age_band', p.age_band, 'clue', p.clue, 'join_token', p.join_token,
                'holder_piece_no', hp.piece_no, 'target_name', t.display_name, 'target_seq', t.seq,
                'last_seen', p.last_seen,
@@ -877,6 +958,12 @@ begin
         from game.screen_heartbeats h where h.event_id = v_event
          and h.last_seen > now() - interval '1 hour'), '[]'::jsonb),
     'validation', game.validate_event(v_event),
+    -- true when every login QR and puzzle QR of this event is a permanent seat key (printed cards can never go stale)
+    'fixed_cards', (select count(*) > 0 and bool_and(k.join_token is not null and q.qr_token is not null)
+                      from game.participants p
+                      left join game.seat_keys k on k.seat = p.seq and k.join_token = p.join_token
+                      left join game.puzzle_pieces q on q.id = p.holder_piece_id and q.qr_token = (select s.qr_token from game.seat_keys s where s.seat = p.seq)
+                     where p.event_id = v_event),
     'screen', (select screen from game.game_sessions where event_id = v_event),
     'health', jsonb_build_object(
         'outcomes_10m', coalesce((select jsonb_object_agg(z.outcome, z.n) from (
@@ -926,8 +1013,11 @@ begin
   return game.state_json(v_event);
 end $$;
 
--- Reset progress (keep identities/QR) or fully re-initialise. Requires typed confirmation.
-create or replace function public.game_admin_reset(p_token text, p_event text, p_confirm text) returns jsonb
+-- Reset progress. Identities and ALL QR codes stay exactly as they are (printed cards keep working). Requires typed confirmation.
+-- p_start = true  -> the next round is already RUNNING (scans light the screen at once);
+-- p_start = false -> back to "not started" (the host presses Start when ready; scans are blocked until then).
+drop function if exists public.game_admin_reset(text, text, text);
+create or replace function public.game_admin_reset(p_token text, p_event text, p_confirm text, p_start boolean default false) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare v_event uuid; s game.game_sessions; v_cleared int; v_snap bigint;
 begin
@@ -943,12 +1033,15 @@ begin
    where event_id = v_event and status = 'claimed';
   get diagnostics v_cleared = row_count;
   update game.game_sessions
-     set status = 'lobby', started_at = null, completed_at = null, screen = '{}'::jsonb,
+     set status = case when coalesce(p_start, false) then 'running' else 'lobby' end,
+         started_at = case when coalesce(p_start, false) then now() else null end,
+         completed_at = null, screen = '{}'::jsonb,
          active_generation = active_generation + 1
    where event_id = v_event;
   perform game.audit(v_event, 'reset_progress',
          jsonb_build_object('cleared_pieces', v_cleared, 'old_generation', s.active_generation,
-                            'new_generation', s.active_generation + 1, 'snapshot_id', v_snap));
+                            'new_generation', s.active_generation + 1, 'snapshot_id', v_snap,
+                            'started', coalesce(p_start, false)));
   perform game.bump(v_event);
   return game.state_json(v_event);
 end $$;
@@ -1009,7 +1102,7 @@ begin
   select display_name into v_old from game.participants where event_id = v_event and seq = p_seq;
   if not found then return jsonb_build_object('ok', false, 'error', 'NO_PARTICIPANT'); end if;
   update game.participants
-     set display_name = btrim(p_name), clue = nullif(btrim(coalesce(p_clue, '')), ''),
+     set display_name = btrim(p_name), name_set = true, clue = nullif(btrim(coalesce(p_clue, '')), ''),
          age_band = nullif(btrim(coalesce(p_age_band, '')), '')
    where event_id = v_event and seq = p_seq;
   perform game.audit(v_event, 'update_participant', jsonb_build_object('seq', p_seq, 'old_name', v_old, 'new_name', btrim(p_name)));
@@ -1054,7 +1147,7 @@ begin
   -- demo clue = a friendly hint so the 5 testers can find each other
   -- (a participant's clue describes THAT participant; players are shown the clue of their target)
   update game.participants
-     set clue = '找 ' || display_name || '（' || group_id || ' 组 · 编号 ' || participant_code || '）'
+     set clue = '找 ' || display_name || '（' || group_id || ' 组 · 编号 ' || participant_code || '）', name_set = true
    where event_id = v_event;
   perform game.audit(v_event, 'init_demo', jsonb_build_object('seed_given', nullif(p_seed, '') is not null));
   return jsonb_build_object('ok', true, 'validation', v_res->'validation', 'state', game.state_json(v_event));
@@ -1121,37 +1214,50 @@ begin
 end $$;
 
 -- Lost phone / leaked link: issue a NEW personal join link (the old one stops working immediately).
-create or replace function public.game_admin_regen_join(p_token text, p_event text, p_seq integer) returns jsonb
+-- A permanent seat key (a PRINTED card) is only replaced when the host types REGEN - this is the only way a printed login QR can ever change.
+drop function if exists public.game_admin_regen_join(text, text, integer);
+create or replace function public.game_admin_regen_join(p_token text, p_event text, p_seq integer, p_confirm text default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_event uuid; v_tok text := game.new_secret(); v_name text;
+declare v_event uuid; v_old text; v_tok text := game.new_token32(); v_name text; v_printed boolean;
 begin
   if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
   select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
   if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
-  update game.participants set join_token = v_tok, last_seen = null
-   where event_id = v_event and seq = p_seq returning display_name into v_name;
-  if v_name is null then return jsonb_build_object('ok', false, 'error', 'NO_PARTICIPANT'); end if;
-  perform game.audit(v_event, 'regen_join', jsonb_build_object('seq', p_seq, 'name', v_name));
+  select join_token, display_name into v_old, v_name from game.participants where event_id = v_event and seq = p_seq;
+  if v_old is null then return jsonb_build_object('ok', false, 'error', 'NO_PARTICIPANT'); end if;
+  v_printed := exists (select 1 from game.seat_keys where seat = p_seq and join_token = v_old);
+  if v_printed and p_confirm is distinct from 'REGEN' then return jsonb_build_object('ok', false, 'error', 'PRINTED_CARD'); end if;
+  update game.participants set join_token = v_tok, last_seen = null where event_id = v_event and seq = p_seq;
+  if v_printed then update game.seat_keys set join_token = v_tok where seat = p_seq; end if;
+  perform game.audit(v_event, 'regen_join', jsonb_build_object('seq', p_seq, 'name', v_name, 'printed_card', v_printed));
   return jsonb_build_object('ok', true, 'join_token', v_tok);
 end $$;
 
 -- Lost / photographed QR card: issue a NEW QR + short code for one piece (the old ones stop working).
-create or replace function public.game_admin_regen_qr(p_token text, p_event text, p_piece_no integer) returns jsonb
+-- A permanent seat key (a PRINTED card) is only replaced when the host types REGEN.
+drop function if exists public.game_admin_regen_qr(text, text, integer);
+create or replace function public.game_admin_regen_qr(p_token text, p_event text, p_piece_no integer, p_confirm text default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_event uuid; v_code text; v_tries int := 0; v_id uuid;
+declare v_event uuid; v_code text; v_tries int := 0; v_id uuid; v_old text; v_seat int; v_tok text := game.new_token32(); v_printed boolean;
 begin
   if not game.admin_ok(p_token) then return jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED'); end if;
   select id into v_event from game.events where slug = lower(coalesce(p_event, 'demo'));
   if v_event is null then return jsonb_build_object('ok', false, 'error', 'NO_EVENT'); end if;
+  select q.id, q.qr_token, h.seq into v_id, v_old, v_seat
+    from game.puzzle_pieces q join game.participants h on h.id = q.holder_player_id
+   where q.event_id = v_event and q.piece_no = p_piece_no;
+  if v_id is null then return jsonb_build_object('ok', false, 'error', 'NO_PIECE'); end if;
+  v_printed := exists (select 1 from game.seat_keys where seat = v_seat and qr_token = v_old);
+  if v_printed and p_confirm is distinct from 'REGEN' then return jsonb_build_object('ok', false, 'error', 'PRINTED_CARD'); end if;
   loop
     v_code := game.new_short_code();
-    exit when not exists (select 1 from game.puzzle_pieces where short_code = v_code);
+    exit when not exists (select 1 from game.puzzle_pieces where short_code = v_code)
+          and not exists (select 1 from game.seat_keys where short_code = v_code);
     v_tries := v_tries + 1; if v_tries > 20 then raise exception 'short code generation failed'; end if;
   end loop;
-  update game.puzzle_pieces set qr_token = game.new_secret(), short_code = v_code
-   where event_id = v_event and piece_no = p_piece_no returning id into v_id;
-  if v_id is null then return jsonb_build_object('ok', false, 'error', 'NO_PIECE'); end if;
-  perform game.audit(v_event, 'regen_qr', jsonb_build_object('piece_no', p_piece_no));
+  update game.puzzle_pieces set qr_token = case when v_printed then v_tok else game.new_secret() end, short_code = v_code where id = v_id;
+  if v_printed then update game.seat_keys set qr_token = v_tok, short_code = v_code where seat = v_seat; end if;
+  perform game.audit(v_event, 'regen_qr', jsonb_build_object('piece_no', p_piece_no, 'seat', v_seat, 'printed_card', v_printed));
   perform game.bump(v_event);
   return jsonb_build_object('ok', true);
 end $$;
@@ -1341,6 +1447,13 @@ begin
   insert into game.admin_audit(event_id, action, detail) values (null, 'change_passcode', '{}'::jsonb);
   return jsonb_build_object('ok', true);
 end $$;
+
+-- ------------------------------------------------------------- permanent cards
+-- Seats 1..120 get their permanent keys right away (existing seats are never touched), so cards can be printed before any roster exists.
+select game.ensure_seat_keys(120);
+-- testers of the 5-person demo already have names: do not ask them to type one
+update game.participants p set name_set = true
+  from game.game_sessions s where s.event_id = p.event_id and s.mode = 'demo' and not p.name_set;
 
 -- ------------------------------------------------------------- grants
 do $$

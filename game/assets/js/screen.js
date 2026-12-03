@@ -11,7 +11,7 @@ import { PuzzleScene } from './puzzle-scene.js';
 import { buildLayout } from './puzzle-layout.mjs';
 import { Sky } from './sky.js';
 import { GameAudio } from './audio.js';
-import { easeOutCubic, easeInOutSine } from './painting-model.mjs';
+import { easeOutCubic, easeInOutSine } from './ease.mjs';
 import { currentArtwork } from './artwork.js';
 
 const qs = new URLSearchParams(location.search);

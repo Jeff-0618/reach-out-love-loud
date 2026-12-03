@@ -5,6 +5,7 @@ import { qrSvg, pieceQrUrl, joinUrl, prettyShort } from './qr.js';
 import { layoutSeeds } from './layout.mjs';
 import { currentArtwork, artAspect } from './artwork.js';
 import { buildLayout } from './puzzle-layout.mjs';
+import { buildCardsHtml } from './cards.mjs';
 
 const ART = currentArtwork();        // the painting the big screen shows (config.js -> artwork)
 
@@ -32,6 +33,27 @@ const fmtT = (t) => (t ? new Date(t).toLocaleTimeString('zh-CN', { hour12: false
 const ago = (t) => { if (!t) return '从未'; const s = Math.max(0, Math.round((Date.now() - Date.parse(t)) / 1000)); return s < 60 ? `${s} 秒前` : s < 3600 ? `${Math.round(s / 60)} 分钟前` : `${Math.round(s / 3600)} 小时前`; };
 const fp = (t) => (t ? t.slice(0, 4) + '…' + t.slice(-4) : '');
 
+/** Fingerprint of every printed code (SHA-256 of all login + puzzle tokens, seat order, first 8 hex). The printed sheet shows the same
+ *  value, so on the day the host can see at a glance that the cards in their hands are the ones the live system still accepts. */
+let fpVal = '', fpKey = '';
+async function fingerprintOf(participants, pieces) {
+  const bySeat = new Map(pieces.map((p) => [p.holder_seq, p.qr_token]));
+  const s = participants.map((p) => `${p.seq}:${p.join_token}:${bySeat.get(p.seq) || ''}`).join('|');
+  try {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+    return [...new Uint8Array(buf)].slice(0, 4).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  } catch { return ''; }
+}
+async function refreshFingerprint() {
+  if (!ov) return;
+  const key = ov.participants.map((p) => p.join_token).join(',') + '/' + ov.pieces.map((p) => p.qr_token).join(',');
+  if (key === fpKey) return;
+  fpKey = key; fpVal = await fingerprintOf(ov.participants, ov.pieces);
+  document.querySelectorAll('[data-fp]').forEach((el) => { el.textContent = fpVal || '—'; });
+}
+/** 45 people in 6 groups -> 8,8,8,7,7,7 */
+const balancedSizes = (n, g) => Array.from({ length: g }, (_, i) => Math.floor(n / g) + (i < n % g ? 1 : 0));
+
 function toast(msg) {
   document.querySelector('.toastmsg')?.remove();
   const d = document.createElement('div'); d.className = 'toastmsg'; d.textContent = msg; document.body.appendChild(d);
@@ -49,7 +71,7 @@ function explain(c) {
     case 'invalid_code': return '二维码无效，或短代码输错了';
     case 'own_piece': return '扫到了自己的二维码';
     case 'not_running': return `当时活动状态是「${STATUS[d.status] || '?'}」，被挡住了 → 需要先「开始」才能领取`;
-    case 'stale_generation': return '玩家页面停留在重置之前的一轮，需要刷新页面';
+    case 'stale_generation': return '玩家的手机停留在重置之前的一轮 —— 手机会自动用新一轮重试一次，通常不需要处理';
     default: return c.outcome;
   }
 }
@@ -90,7 +112,7 @@ async function load(first = false, force = false) {
     if (!events.length) { ov = null; return renderEmpty(); }
     const r = await api.admin.overview(token, event);
     if (!r.ok) { if (r.error === 'UNAUTHORIZED') return expired(); return renderEmpty(); }
-    ov = r; render(force);
+    ov = r; render(force); refreshFingerprint();
     if (first) { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) load(); }, 3000); }
   } catch (e) {
     $('#who').textContent = e instanceof NetworkError ? '⚠ 网络不稳定，重试中…' : '⚠ ' + e.message;
@@ -99,9 +121,11 @@ async function load(first = false, force = false) {
 function renderEmpty() {
   $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout;
   root.innerHTML = `<section class="card"><h1 class="h1">还没有初始化游戏</h1>
-    <p class="muted">点击下面的按钮创建 5 人 Demo（3 组、5 块拼图、5 个独立 QR 身份）。</p>
-    <button id="init-demo" class="btn primary" type="button">初始化 5 人 Demo</button></section>`;
+    <p class="muted">正式活动：45 人 6 组（8、8、8、7、7、7），每人一张固定不变的二维码卡。人数和组数之后还可以在「设置」里调整。</p>
+    <div class="row"><button id="init-formal" class="btn primary" type="button">初始化 45 人正式活动</button>
+    <button id="init-demo" class="btn ghost" type="button">初始化 5 人 Demo</button></div></section>`;
   $('#init-demo').onclick = () => doInitDemo();
+  $('#init-formal').onclick = () => doInitFormal({ total: 45, groups: 6 });
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -145,9 +169,13 @@ async function guard(fn, okMsg) {
 const setStatus = (s) => guard(() => api.admin.setStatus(token, event, s), '已设置为：' + STATUS[s]);
 const screenCmd = (action, payload, msg) => guard(() => api.admin.screen(token, event, action, payload), msg);
 
-async function doReset() {
-  if (!await confirmWord('重置全部进度', '所有拼图恢复为未领取，大荧幕会温柔地暗下来。玩家身份和二维码不变。重置前会自动保存快照，可在「设置」里撤销。', 'RESET')) return;
-  guard(() => api.admin.reset(token, event, 'RESET'), '已重置（已自动保存快照，可撤销）');
+/** start=false: back to "not started" (players are blocked until you press Start). start=true: reset AND open it again in one step,
+ *  so there is no moment where a scan lights nothing. Either way every printed QR code keeps working. */
+async function doReset(start = false) {
+  const body = '所有拼图恢复为未领取，大荧幕会温柔地暗下来。玩家身份和所有二维码卡都不变，已印好的卡可以继续使用。重置前会自动保存快照，可在「设置」里撤销。'
+    + (start ? '重置后游戏会立刻进入「进行中」，玩家马上就可以扫码。' : '重置后游戏回到「未开始」，需要你按「开始」，玩家才能扫码。');
+  if (!await confirmWord(start ? '重置并立即开始' : '重置全部进度（回到未开始）', body, 'RESET')) return;
+  guard(() => api.admin.reset(token, event, 'RESET', start), start ? '已重置并开始（已自动保存快照，可撤销）' : '已重置，游戏在「未开始」—— 记得按「开始」');
 }
 async function doInitDemo() {
   if (!await confirmWord('重新初始化 5 人 Demo', '将重新生成全部玩家加入链接与二维码（已印出的旧卡片会失效），并清空扫描记录。', 'INIT')) return;
@@ -161,28 +189,37 @@ async function syncPositions() {
   const positions = event === 'demo' && ART.demoSeeds.length === n ? ART.demoSeeds : layoutSeeds(n, 'formal', artAspect(ART));
   guard(() => api.admin.setPositions(token, event, positions), '拼图位置已同步到当前画作');
 }
-async function doInitFormal() {
-  const groupsN = Number($('#f-groups').value), per = Number($('#f-per').value);
-  const text = $('#f-roster').value.trim();
+/** Formal event: N people split evenly into G groups (45 / 6 -> 8,8,8,7,7,7). Names are optional - a player types their own on the phone.
+ *  The QR codes are permanent seat keys: running this again (new head-count, new groups) never changes a printed card. */
+async function doInitFormal(preset) {
+  const total = preset ? preset.total : Number($('#f-total').value), groupsN = preset ? preset.groups : Number($('#f-groups').value);
+  const text = preset ? '' : $('#f-roster').value.trim();
+  if (!(Number.isInteger(total) && total >= 2 && total <= 200)) return toast('总人数请填 2–200');
+  if (!(Number.isInteger(groupsN) && groupsN >= 2 && groupsN <= 26)) return toast('组数请填 2–26');
+  const rows = text ? text.split(/\r?\n/).map((l) => l.split(/[,\t，]/).map((x) => x.trim())).filter((r) => r[0]) : [];
   let groups, roster;
-  if (text) {
-    const rows = text.split(/\r?\n/).map((l) => l.split(/[,\t，]/).map((x) => x.trim())).filter((r) => r[0]);
+  if (rows.some((r) => r[1])) {                                 // explicit "name,group" roster
     const gids = [...new Set(rows.map((r) => r[1] || 'A'))];
     groups = gids.map((id, i) => ({ id, name: `${id} 组`, color: PALETTE[i % PALETTE.length] }));
     roster = rows.map((r) => ({ name: r[0], group: r[1] || 'A', age_band: r[2] || '', clue: r[3] || '' }));
-  } else {
-    if (!(groupsN >= 2 && groupsN <= 26 && per >= 1 && per <= 40)) return toast('组数 2–26，每组人数 1–40');
+  } else {                                                      // balanced groups, names (if any) in seat order
+    if (rows.length > total) return toast(`名单有 ${rows.length} 个名字，超过总人数 ${total}`);
     groups = Array.from({ length: groupsN }, (_, i) => ({ id: String.fromCharCode(65 + i), name: `${String.fromCharCode(65 + i)} 组`, color: PALETTE[i % PALETTE.length] }));
     roster = [];
-    groups.forEach((g) => { for (let i = 0; i < per; i++) roster.push({ name: `参与者 ${String(roster.length + 1).padStart(2, '0')}`, group: g.id }); });
+    balancedSizes(total, groupsN).forEach((size, gi) => { for (let i = 0; i < size; i++) { const r = { group: groups[gi].id }; if (rows[roster.length]) r.name = rows[roster.length][0]; roster.push(r); } });
   }
   const n = roster.length, sizes = {};
   roster.forEach((r) => { sizes[r.group] = (sizes[r.group] || 0) + 1; });
   if (Math.max(...Object.values(sizes)) * 2 > n) return toast(`不可行：最大组超过总人数 ${n} 的一半，无法保证每组只领取其他组持有的拼图。`);
-  if (!await confirmWord(`初始化正式模式（${groups.length} 组 ${n} 人）`, '将创建/覆盖「formal」活动：重新生成全部玩家加入链接、二维码和拼图归属，并清空其扫描记录。', 'INIT')) return;
+  const sizeText = groups.map((g) => sizes[g.id]).join('、');
+  const exists = events.some((e) => e.slug === 'formal');
+  if (!await confirmWord(`${exists ? '重新' : ''}初始化正式活动（${groups.length} 组 · ${n} 人：${sizeText}）`,
+    '会清空正式活动的拼图进度和扫描记录，并重新分组。每个座位的两张二维码（登录码、拼图码）不会改变，已印好的卡片继续有效；新增的座位使用事先固定好的新卡片。', 'INIT')) return;
   event = 'formal'; set(SS + '.event', event);
-  const seed = $('#f-seed').value.trim();
-  guard(() => api.admin.initFormal(token, groups, roster, layoutSeeds(n, seed || 'formal', artAspect(ART)), seed, 'INIT', $('#f-name').value.trim() || 'Formal Event'), `正式模式已初始化：${n} 人`);
+  const seed = preset ? '' : $('#f-seed').value.trim();
+  const name = preset ? '裹着心的光' : ($('#f-name').value.trim() || '裹着心的光');
+  const r = await guard(() => api.admin.initFormal(token, groups, roster, layoutSeeds(n, seed || 'formal', artAspect(ART)), seed, 'INIT', name), `正式活动已初始化：${n} 人 · ${sizeText}`);
+  if (r && r.ok !== false) { tab = 'dash'; set(SS + '.tab', tab); render(true); }
 }
 
 function defaultClaimer(no) {
@@ -228,7 +265,7 @@ function showQrModal(seq) {
 // ---------------------------------------------------------------- alerts
 function alertsHtml() {
   const st = ov.state, a = [], h = ov.health;
-  if (st.status === 'lobby') a.push(['warn', '游戏还没开始 —— 现在玩家扫码会被挡住（提示“活动还没开始”）。', '<button class="btn small primary" data-do="start">▶ 开始</button>']);
+  if (st.status === 'lobby') a.push(['bad', '⚠ 游戏「未开始」—— 现在玩家扫码会被挡住，大荧幕不会亮（手机提示“活动还没开始”）。正式开始前请按开始。', '<button class="btn small primary" data-do="start">▶ 开始</button>']);
   if (st.status === 'paused') a.push(['warn', '游戏暂停中 —— 扫码被挡住。', '<button class="btn small primary" data-do="start">▶ 继续</button>']);
   if (st.status === 'completed') a.push(['ok', '🎉 全部拼图已点亮，画作完整揭晓。']);
   const live = ov.screens.filter((s) => s.age_s <= 20);
@@ -261,6 +298,25 @@ function feedRows(rows, withActions = true) {
   }).join('')}</div>`;
 }
 
+/** "Is everything ready?" - one glance before the doors open, and again right after any reset. */
+function preflightHtml() {
+  const st = ov.state, h = ov.health, formal = (events.find((e) => e.slug === event) || {}).mode === 'formal';
+  const live = ov.screens.filter((s) => s.age_s <= 20);
+  const synced = live.length && live.every((s) => s.net !== 'down' && st.version - (s.seen_version ?? -1) <= 0);
+  const items = [
+    [ov.validation.ok, '数据校验', ov.validation.ok ? '通过' : ov.validation.problems.join('；')],
+    [st.status === 'running' || st.status === 'completed', '游戏状态', STATUS[st.status] + (st.status === 'running' || st.status === 'completed' ? '' : '：玩家现在扫码会被挡住')],
+    [!!live.length && !!synced, '大荧幕', !live.length ? '没有大荧幕在线' : synced ? `${live.length} 台在线并已同步` : '在线，但还没同步到最新状态'],
+    [h.online_players > 0 || st.status === 'lobby', '玩家手机', `${h.online_players} / ${h.total_players} 在线${h.online_players === 0 ? '（活动前可以为 0）' : ''}`],
+  ];
+  if (formal) items.splice(1, 0, [!!ov.fixed_cards, '二维码', ov.fixed_cards ? '已固定：重置或重新分组都不会改变，印好的卡片永远有效' : '不是固定二维码（旧活动）：重新初始化会让已印卡片作废']);
+  const bad = items.filter((i) => !i[0]).length;
+  return `<section class="card preflight"><div class="bar"><div class="eyebrow" style="margin:0">开场前检查</div><span class="spacer"></span>
+      <span class="tag ${bad ? 'warn' : 'ok'}">${bad ? `还有 ${bad} 项要处理` : '全部就绪 ✓'}</span></div>
+    <ul class="checks">${items.map(([ok, k, v]) => `<li class="${ok ? 'ok' : 'bad'}"><b>${ok ? '✓' : '✗'}</b><span class="k">${esc(k)}</span><span>${esc(v)}</span></li>`).join('')}</ul>
+    <p class="hint">二维码指纹：<b class="mono" data-fp>${esc(fpVal || '…')}</b>（${ov.participants.length} 个座位）。打印页的页眉印着同一个指纹；两处一致，手上的卡片就是系统现在认的那一批。</p></section>`;
+}
+
 function tabDash() {
   const st = ov.state, h = ov.health;
   const groups = st.groups.map((g) => `<div style="min-width:160px;flex:1"><span class="gdot" style="--g:${esc(g.color)}"></span><b>${esc(g.name)}</b> <span class="muted">${g.claimed}/${g.needed}</span><div class="prog"><i style="width:${g.needed ? (100 * g.claimed / g.needed) : 0}%"></i></div></div>`).join('');
@@ -270,7 +326,7 @@ function tabDash() {
     return `<tr><td class="mono">${esc(s.screen_id)}</td><td><span class="tag ${state[0]}">${state[1]}</span></td><td>${esc(s.lit ?? '—')} / ${st.total}</td><td>${s.age_s}s 前</td></tr>`;
   }).join('') || '<tr><td colspan="4" class="muted">没有大荧幕在线</td></tr>';
   const o = h.outcomes_10m;
-  return `<section class="card"><div class="kpi">
+  return `${preflightHtml()}<section class="card"><div class="kpi">
       <div><b>${st.claimed} / ${st.total}</b><span>已点亮拼图</span></div>
       <div><b>${h.online_players} / ${h.total_players}</b><span>玩家在线</span></div>
       <div><b>${h.last_success_at ? ago(h.last_success_at) : '—'}</b><span>最近一次点亮</span></div>
@@ -289,7 +345,12 @@ function tabMap() {
   const sel = selPiece && ov.pieces.find((p) => p.no === selPiece);
   // jigsaw view: one tile per group, one dot per person's piece (labelled A1, A2 ...) - the same layout the big screen uses
   const lay = buildLayout(ov.state.groups, ov.pieces.map((p) => ({ no: p.no, owner: p.owner_group })), { aspect: artAspect(ART), paint: { left: 0, top: 0, w: 1920, h: 1080 } });
-  const tiles = lay.tiles.map((t) => `<div class="tile" style="left:${t.art.x * 100}%;top:${t.art.y * 100}%;width:${t.art.w * 100}%;height:${t.art.h * 100}%;--c:${esc(t.color)}"><span>${esc(t.name)}</span></div>`).join('');
+  const sp = (p) => `${(p[0]).toFixed(5)} ${(p[1]).toFixed(5)}`;
+  const d = (cmds) => cmds.map((c) => (c[0] === 'M' ? `M${sp(c[1])}` : c[0] === 'L' ? `L${sp(c[1])}` : c[0] === 'Z' ? 'Z' : `C${sp(c[1])} ${sp(c[2])} ${sp(c[3])}`)).join('');
+  const litNo = new Set(ov.pieces.filter((p) => p.status === 'claimed').map((p) => p.no));
+  const shapes = lay.tiles.map((t) => t.cells.map((c) => `<path d="${d(c.path)}" class="jp ${c.no != null && litNo.has(c.no) ? 'lit' : ''}" style="--c:${esc(t.color)}"></path>`).join('')).join('');
+  const tiles = `<svg class="jig" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">${shapes}</svg>`
+    + lay.tiles.map((t) => `<div class="tile" style="left:${t.art.x * 100}%;top:${t.art.y * 100}%;--c:${esc(t.color)}"><span>${esc(t.name)}</span></div>`).join('');
   const dots = ov.pieces.map((p) => {
     const m = lay.cellByNo.get(p.no), c = m ? m.cell : { gx: 0.5, gy: 0.5, label: p.no };
     return `<button class="dot ${p.status === 'claimed' ? 'lit' : ''} ${p.claimed_via === 'admin' ? 'manual' : ''} ${selPiece === p.no ? 'sel' : ''}" style="left:${(c.gx * 100).toFixed(2)}%;top:${(c.gy * 100).toFixed(2)}%" data-piece="${p.no}" aria-label="拼图 ${p.no}（${esc(c.label)}）" title="拼图 ${p.no} · ${esc(c.label)}">${esc(c.label)}</button>`;
@@ -388,31 +449,36 @@ function tabLogs() {
 }
 
 function tabSetup() {
+  const isFormal = (events.find((e) => e.slug === event) || {}).mode === 'formal';
+  const fTotal = isFormal ? ov.participants.length : 45, fGroups = isFormal ? ov.state.groups.length : 6;
   const snaps = ov.snapshots.map((s) => `<tr><td>${fmt(s.at)}</td><td>${esc(s.reason)}</td><td>${s.claimed} 块</td><td><button class="btn small" data-restore="${s.id}">恢复这个…</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">还没有快照（每次重置前会自动保存）。</td></tr>';
   const groups = ov.state.groups.map((g) => `<tr><td>${esc(g.id)}</td><td><input class="inline-input" data-gname="${esc(g.id)}" value="${esc(g.name)}" maxlength="30"></td><td><input type="color" data-gcolor="${esc(g.id)}" value="${esc(g.color)}"></td><td><button class="btn small" data-gsave="${esc(g.id)}">保存</button></td></tr>`).join('');
   return `<div class="grid2">
     <section class="card"><div class="eyebrow">重置与撤销</div>
-      <div class="row"><button class="btn danger" data-do="reset">全部重置…</button><button class="btn" data-do="snapshot">📸 保存快照</button></div>
-      <p class="hint">重置前系统会自动保存快照；误触了也可以在下面「恢复」。恢复后游戏处于「已暂停」，由你决定何时继续。</p>
+      <div class="row"><button class="btn primary" data-do="reset-start">🔄 重置并立即开始…</button><button class="btn danger" data-do="reset">重置（回到未开始）…</button><button class="btn" data-do="snapshot">📸 保存快照</button></div>
+      <p class="hint">「重置并立即开始」：清空进度后马上开放扫码，彩排后、正式开场前用它，不会出现“扫了却不亮”的空档。「重置（回到未开始）」之后必须再按「开始」。两者都不会改变任何二维码。重置前系统会自动保存快照；误触了也可以在下面「恢复」，恢复后游戏处于「已暂停」。</p>
       <div class="scroll-x"><table><thead><tr><th>时间</th><th>原因</th><th>已领取</th><th></th></tr></thead><tbody>${snaps}</tbody></table></div></section>
     <section class="card"><div class="eyebrow">组别外观</div><div class="scroll-x"><table><thead><tr><th>组</th><th>名称</th><th>颜色</th><th></th></tr></thead><tbody>${groups}</tbody></table></div>
       <p class="hint">改名/改色会同步到大荧幕和玩家手机。</p></section>
     <section class="card"><div class="eyebrow">初始化 / 模式</div>
       <div class="row"><button class="btn danger" data-do="initdemo">重新初始化 5 人 Demo…</button><button class="btn" data-do="syncpos">🎨 拼图位置对齐当前画作</button></div>
       <p class="hint">换了画作后点「对齐」：只移动画上的发光位置，玩家链接、二维码和进度都不变。</p>
-      <details style="margin-top:12px"><summary>切换到正式模式（可调整组数与人数）</summary>
+      <details style="margin-top:12px" ${events.some((e) => e.slug === 'formal') ? '' : 'open'}><summary>正式活动：设置人数与组数</summary>
         <div class="stack" style="margin-top:10px">
-          <div class="row"><label class="small">组数 <input id="f-groups" class="inline-input" style="width:70px" type="number" min="2" max="26" value="9"></label>
-            <label class="small">每组人数 <input id="f-per" class="inline-input" style="width:70px" type="number" min="1" max="40" value="5"></label>
-            <label class="small">名称 <input id="f-name" class="inline-input" value="Formal Event"></label>
+          <div class="row"><label class="small">总人数 <input id="f-total" class="inline-input" style="width:80px" type="number" min="2" max="200" value="${fTotal}"></label>
+            <label class="small">组数 <input id="f-groups" class="inline-input" style="width:70px" type="number" min="2" max="26" value="${fGroups}"></label>
+            <label class="small">名称 <input id="f-name" class="inline-input" value="裹着心的光"></label>
             <label class="small">随机种子(选填) <input id="f-seed" class="inline-input" style="width:110px"></label></div>
-          <p class="hint">或粘贴名单（每行：姓名,组别,年龄段,人物线索），会覆盖上面的组数与人数。每组人数不得超过总人数的一半。</p>
-          <textarea id="f-roster" class="text-input" placeholder="小明,A,青年,戴着红色围巾&#10;小红,B,少年,"></textarea>
-          <div class="row"><button class="btn" data-do="initformal">校验并初始化正式模式…</button></div></div></details></section>
+          <p class="hint" id="f-preview"></p>
+          <p class="hint">人数还没定？先按 45 人，之后改了数字再点一次即可：<b>每个座位的两张二维码永远不变</b>，已印好的卡不会作废（多出来的座位就用多印的备用卡）。名字可以不填，玩家第一次进来会自己输入。</p>
+          <details><summary>（选填）粘贴名单</summary>
+            <p class="hint">每行一个名字，按座位 1、2、3… 的顺序对应；也可以写成「姓名,组别」来指定分组。不粘贴也完全可以。</p>
+            <textarea id="f-roster" class="text-input" placeholder="小明&#10;小红"></textarea></details>
+          <div class="row"><button class="btn primary" data-do="initformal">校验并${events.some((e) => e.slug === 'formal') ? '重新' : ''}初始化正式活动…</button></div></div></details></section>
     <section class="card"><div class="eyebrow">导出 / 打印 / 安全</div>
       <div class="row"><button class="btn small" data-csv="participants">参与者 CSV</button><button class="btn small" data-csv="qr">QR 分配 CSV</button><button class="btn small" data-csv="pieces">拼图状态 CSV</button><button class="btn small" data-csv="claims">扫码记录 CSV</button><button class="btn small" data-csv="audit">审计日志 CSV</button></div>
-      <div class="row" style="margin-top:10px"><button class="btn small primary" data-do="cards">打印 QR 卡（含加入二维码）</button></div>
-      <p class="secret">QR 卡含玩家个人加入凭证，只发给本人，勿上传公开位置；导出的 CSV 只含 token 缩略标识。</p>
+      <div class="row" style="margin-top:10px"><button class="btn small primary" data-do="cards">🖨 打印二维码卡（每个座位 2 张码）</button></div>
+      <p class="secret">每张卡有两个码：① 登录码（本人收好，扫一次进入自己的页面）② 拼图码（给别人扫）。登录码等于账号钥匙，只发给本人，勿拍照上传；导出的 CSV 只含 token 缩略标识。</p>
       <details style="margin-top:10px"><summary>修改管理员口令</summary><div class="stack" style="margin-top:8px">
         <input id="pw-old" class="text-input" type="password" placeholder="当前口令" autocomplete="current-password">
         <input id="pw-new" class="text-input" type="password" placeholder="新口令（至少 10 位）" autocomplete="new-password">
@@ -471,6 +537,11 @@ function bind() {
   on('#p-toggle', () => screenCmd('preview', { on: !(ov.screen && ov.screen.preview) }, '已切换预览'));
   const cfg = () => guard(() => api.admin.setConfig(token, event, $('#c-names').checked, $('#c-targets').checked), '显示设置已保存');
   if ($('#c-names')) { $('#c-names').onchange = cfg; $('#c-targets').onchange = cfg; }
+  const prev = () => {
+    const t = Number($('#f-total').value), g = Number($('#f-groups').value);
+    $('#f-preview').textContent = t >= 2 && g >= 2 && g <= 26 && Number.isInteger(t) && Number.isInteger(g) ? `将分成 ${g} 组：${balancedSizes(t, g).join('、')} 人（共 ${t} 人）` : '请填写总人数（2–200）和组数（2–26）';
+  };
+  if ($('#f-total')) { $('#f-total').oninput = prev; $('#f-groups').oninput = prev; prev(); }
   if ($('#lf-out')) { $('#lf-out').onchange = (e) => { logFilter.outcome = e.target.value; render(true); }; $('#lf-seq').onchange = (e) => { logFilter.seq = e.target.value; render(true); }; }
 }
 
@@ -478,7 +549,8 @@ async function doAction(a) {
   if (a === 'start') return setStatus('running');
   if (a === 'pause') return setStatus('paused');
   if (a === 'end') return setStatus('ended');
-  if (a === 'reset') return doReset();
+  if (a === 'reset') return doReset(false);
+  if (a === 'reset-start') return doReset(true);
   if (a === 'initdemo') return doInitDemo();
   if (a === 'initformal') return doInitFormal();
   if (a === 'cards') return openCards();
@@ -501,10 +573,19 @@ async function doAct(b) {
   if (act === 'withdraw') { if (await askYes(`撤回拼图 ${no}？`, '大荧幕上这块区域会柔和地暗下去，可以被重新领取。')) guard(() => api.admin.pieceAction(token, event, no, 'reset', '主持人撤回'), `拼图 ${no} 已撤回`); return; }
   if (act === 'spot') return screenCmd('spotlight', { piece_no: no }, `大荧幕正在聚光拼图 ${no}`);
   if (act === 'showqr' || act === 'showjoin') return showQrModal(seq);
-  if (act === 'regenqr') { if (await askYes(`重新生成拼图 ${no} 的二维码？`, '旧二维码和旧短代码会立刻失效。请重新给持有人发新的二维码卡（可用「显示持有人二维码」）。')) guard(() => api.admin.regenQr(token, event, no), `拼图 ${no} 的二维码已更新`); return; }
+  if (act === 'regenqr') {
+    const printed = !!ov.fixed_cards;       // a printed card is being replaced: demand the typed word, the server insists too
+    const ok = printed ? await confirmWord(`作废并更换拼图 ${no} 的二维码？`, '这个座位的拼图二维码是已印刷的固定二维码。更换后，印在卡片上的那一张会立刻失效，必须重新印一张。只有这张卡片丢失、被别人拿到时才需要这样做。', 'REGEN')
+      : await askYes(`重新生成拼图 ${no} 的二维码？`, '旧二维码和旧短代码会立刻失效。请重新给持有人发新的二维码卡（可用「显示持有人二维码」）。');
+    if (ok) guard(() => api.admin.regenQr(token, event, no, printed ? 'REGEN' : null), `拼图 ${no} 的二维码已更新`);
+    return;
+  }
   if (act === 'regenjoin') {
-    if (!await askYes('重发加入链接？', '旧的个人链接立刻失效。新链接会显示出来，请发给本人。')) return;
-    const r = await guard(() => api.admin.regenJoin(token, event, seq));
+    const printed = !!ov.fixed_cards;
+    const ok = printed ? await confirmWord('作废并更换这位玩家的登录二维码？', '这是已印刷的固定登录码。更换后，印在卡片上的那一张会立刻失效，必须重新印一张。只有卡片丢失、被别人拿到时才需要这样做。', 'REGEN')
+      : await askYes('重发加入链接？', '旧的个人链接立刻失效。新链接会显示出来，请发给本人。');
+    if (!ok) return;
+    const r = await guard(() => api.admin.regenJoin(token, event, seq, printed ? 'REGEN' : null));
     if (r && r.ok) { const url = joinUrl(location.origin, r.join_token); modal(`<strong>新的加入链接</strong><p class="muted small">旧链接已失效。让玩家用手机相机扫这个二维码，或把链接发给他。</p><div class="qr-pair"><figure>${qrSvg(url)}</figure></div><input class="text-input" readonly value="${esc(url)}" onclick="this.select()"><div class="row"><button class="btn ghost" data-close>关闭</button></div>`); }
     return;
   }
@@ -543,31 +624,27 @@ function exportCsv(kind) {
 }
 
 // ---------------------------------------------------------------- printable QR cards
-function openCards() {
-  const origin = location.origin, gcol = Object.fromEntries(ov.state.groups.map((g) => [g.id, g]));
-  const cards = ov.participants.map((p) => {
-    const piece = ov.pieces.find((x) => x.holder_seq === p.seq);
-    const g = gcol[p.group];
-    return `<article class="card"><header><b>${esc(p.name)}</b><span style="background:${esc(g.color)}"></span></header>
-      <div class="meta">${esc(g.name)} · 编号 ${esc(p.code)}</div>
-      <div class="pair"><figure>${qrSvg(joinUrl(origin, p.join_token), { label: '加入' })}<figcaption>① 我的加入二维码<br><small>只给我自己用 · 用手机相机扫描一次</small></figcaption></figure>
-      <figure>${qrSvg(pieceQrUrl(origin, piece.qr_token), { label: '拼图' })}<figcaption>② 我的拼图二维码 · 拼图 ${piece.no}<br><b class="short">${esc(prettyShort(piece.short_code))}</b></figcaption></figure></div>
-      <p class="rule">先完成线下互动，再让对方扫描 ②。扫描别人的二维码前，也请先完成对方的互动任务。</p></article>`;
-  }).join('');
-  const html = `<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><title>QR 卡 · ${esc(event)}</title><style>
-    body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;margin:0;padding:12px;color:#1D2133;background:#fff}
-    .toolbar{position:sticky;top:0;background:#fff;padding:8px 0 12px}
-    .card{break-inside:avoid;border:1.5px solid #1D2133;border-radius:14px;padding:12px 14px;margin:0 0 12px;width:calc(50% - 8px);display:inline-block;vertical-align:top;margin-right:12px}
-    header{display:flex;justify-content:space-between;align-items:center;font-size:20px} header span{width:18px;height:18px;border-radius:50%;border:1px solid #1D2133}
-    .meta{color:#555;margin:2px 0 8px;font-size:13px}.pair{display:flex;gap:10px}figure{margin:0;flex:1;text-align:center;font-size:11.5px;line-height:1.4}
-    figure svg{width:100%;height:auto;display:block}.short{font-family:Consolas,monospace;font-size:15px;letter-spacing:.14em}
-    .rule{font-size:11px;color:#444;margin:8px 0 0} small{color:#a33}
-    @media print{.toolbar{display:none}body{padding:0} .card{width:calc(50% - 10px)}}
-  </style></head><body><div class="toolbar"><button onclick="print()">打印 / 另存为 PDF</button> <span style="color:#a33">含个人加入凭证 — 仅发给本人，勿公开。</span></div>${cards}</body></html>`;
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
-  window.open(url, '_blank');
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+/** Cards come from the seat keys the database holds right now - the same ones the live system accepts. */
+async function openCards() {
+  const n = ov.participants.length;
+  const d = modal(`<h3 style="margin:0">打印二维码卡</h3>
+    <p class="muted small">每个座位一张卡，上面有两个码：① 登录码（本人收好）② 拼图码（给别人扫）。卡片上不写组别，组别在玩家手机里显示，所以人数、分组之后再改也不用重印。</p>
+    <div class="row"><label class="small">从座位 <input id="pc-from" class="inline-input" type="number" min="1" max="${n}" value="1" style="width:80px"></label>
+      <label class="small">到座位 <input id="pc-to" class="inline-input" type="number" min="1" max="${n}" value="${n}" style="width:80px"></label></div>
+    <p class="hint">只想补印几张时，改这里的范围即可（例如人数增加后只印新增的座位）。</p>
+    <div class="row"><button id="pc-go" class="btn primary">生成打印页</button><button class="btn ghost" data-close>取消</button></div>`);
+  $('#pc-go').onclick = async () => {
+    const from = Math.max(1, Number($('#pc-from').value) || 1), to = Math.min(n, Number($('#pc-to').value) || n);
+    const seats = ov.participants.filter((p) => p.seq >= from && p.seq <= to).map((p) => ({
+      seq: p.seq, join_token: p.join_token, qr_token: (ov.pieces.find((x) => x.holder_seq === p.seq) || {}).qr_token, short_code: (ov.pieces.find((x) => x.holder_seq === p.seq) || {}).short_code }));
+    if (!seats.length) return toast('范围内没有座位');
+    const fpAll = fpVal || await fingerprintOf(ov.participants, ov.pieces);
+    const html = buildCardsHtml({ origin: location.origin, seats, fingerprint: fpAll });
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+    window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+    d.close();
+  };
 }
-
 // ---------------------------------------------------------------- boot
 load(true);

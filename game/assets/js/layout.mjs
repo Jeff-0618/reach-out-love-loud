@@ -1,6 +1,6 @@
 // Deterministic seed layout for N puzzle pieces on the painting (unit square, x/y in 0..1).
 // Used by the admin UI (formal mode) and by the tests. The 5-person demo uses hand-placed seeds in SQL.
-// Pieces are "soft regions" around these seeds - see painting-model.mjs.
+// Only used to give every piece a starting position record in the database (the big screen draws real jigsaw pieces, see jigsaw.mjs).
 
 /** mulberry32 PRNG */
 export function rng(seedStr) {

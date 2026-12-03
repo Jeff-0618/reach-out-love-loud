@@ -47,9 +47,21 @@ details > summary { cursor: pointer; color: var(--gold2); padding: 4px 0; }
 .map .dot.lit { background: radial-gradient(circle, #FFF0D6 0%, #E4BD83 70%); color: #2a2230; border-color: #FFF0D6; box-shadow: 0 0 22px rgba(235,199,139,.85); }
 .map .dot.sel { outline: 3px solid var(--blue); outline-offset: 3px; }
 .map .dot.manual::after { content: "手"; position: absolute; right: -4px; top: -6px; font-size: 11px; background: var(--blue); color: #101923; border-radius: 6px; padding: 0 3px; }
-.map .tile { position: absolute; border: 2px solid var(--c, #D5AC70); border-radius: 6px; pointer-events: none; box-shadow: inset 0 0 0 1px rgba(16,25,35,.5); }
-.map .tile span { position: absolute; left: 6px; top: 3px; font-size: 13px; font-weight: 600; color: var(--c, #D5AC70); text-shadow: 0 0 6px #000; }
-.map .dot { width: 40px; height: 40px; font-size: 12px; }
+.map .jig { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.map .jig .jp { fill: rgba(16,25,35,.18); stroke: var(--c, #D5AC70); stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.map .jig .jp.lit { fill: rgba(235,199,139,.28); }
+.map .tile { position: absolute; pointer-events: none; }
+.map .tile span { position: absolute; left: 8px; top: 4px; font-size: 13px; font-weight: 600; color: var(--c, #D5AC70); text-shadow: 0 0 6px #000, 0 0 3px #000; }
+.map .dot { width: 30px; height: 30px; font-size: 10.5px; border-width: 1.5px; }
+
+/* pre-flight checklist */
+.preflight .checks { list-style: none; margin: 12px 0 8px; padding: 0; display: grid; gap: 6px; }
+.preflight .checks li { display: grid; grid-template-columns: 22px 80px 1fr; gap: 6px; align-items: baseline; font-size: 14.5px; padding: 6px 10px; border-radius: 10px; border: 1px solid; }
+.preflight .checks li.ok { background: rgba(127,168,139,.08); border-color: rgba(127,168,139,.3); }
+.preflight .checks li.ok b { color: var(--green); }
+.preflight .checks li.bad { background: rgba(217,140,122,.12); border-color: rgba(217,140,122,.5); }
+.preflight .checks li.bad b { color: var(--red); }
+.preflight .checks .k { color: var(--muted); }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-top: 8px; }
 .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -2px; margin-right: 5px; border: 1.5px solid #FFF0D6; }
 .legend i.lit { background: #E4BD83; }

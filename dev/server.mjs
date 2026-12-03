@@ -6,7 +6,7 @@
 //   POST /dev/chaos?mode=down|slow|ok   -> simulate backend outage / latency (for offline tests)
 //   POST /dev/reinit               -> fresh demo roster (new secrets)
 import http from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSeededDb, DEV_PASSCODE } from './db.mjs';
@@ -36,10 +36,10 @@ const json = (res, code, obj, extra = {}) => {
   res.end(JSON.stringify(obj));
 };
 
-async function links(origin) {
-  const ov = await h.overview();
+async function links(origin, event = 'demo') {
+  const ov = await h.overview(event);
   return {
-    adminPasscode: DEV_PASSCODE, origin, event: ov.state.event.slug, generation: ov.state.generation,
+    adminPasscode: DEV_PASSCODE, origin, event: ov.state.event.slug, generation: ov.state.generation, status: ov.state.status,
     players: ov.participants.map((p) => ({
       seq: p.seq, name: p.name, group: p.group, joinToken: p.join_token, joinUrl: `${origin}/game#j=${p.join_token}`,
       targetSeq: p.target_seq, holderPiece: p.holder_piece_no,
@@ -67,7 +67,32 @@ const server = http.createServer(async (req, res) => {
         return json(res, 400, { code: 'P0001', message: String(e.message || e), details: null, hint: null });
       }
     }
-    if (url.pathname === '/dev/links') return json(res, 200, await links(origin));
+    if (url.pathname === '/dev/shot' && req.method === 'POST') {   // dev-only: save a PNG data-URL (a canvas screenshot) to disk so it can be inspected at full resolution
+      const body = await readBody(req);
+      const dir = process.env.DEV_SHOT_DIR || path.join(root, 'dev', 'shots');
+      await mkdir(dir, { recursive: true });
+      const file = path.join(dir, String(url.searchParams.get('name') || 'shot').replace(/[^\w-]/g, '') + '.png');
+      await writeFile(file, Buffer.from(String(body.data).replace(/^data:image\/\w+;base64,/, ''), 'base64'));
+      return json(res, 200, { file });
+    }
+    if (url.pathname === '/dev/cards') {              // dev-only preview of the printable card sheet for an event (local test data only)
+      const { buildCardsHtml } = await import('../game/assets/js/cards.mjs?v=' + Date.now());   // fresh copy each time so edits show without a restart
+      const ov = await h.overview(url.searchParams.get('e') || 'formal');
+      const seats = ov.participants.map((p) => { const pc = ov.pieces.find((x) => x.holder_seq === p.seq); return { seq: p.seq, join_token: p.join_token, qr_token: pc.qr_token, short_code: pc.short_code }; });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(buildCardsHtml({ origin, seats, fingerprint: 'DEV00000' }));
+    }
+    if (url.pathname === '/dev/links') return json(res, 200, await links(origin, url.searchParams.get('e') || 'demo'));
+    if (url.pathname === '/dev/formal') {            // e.g. /dev/formal?sizes=8,8,8,7,7,7&start=1   (a 45-person formal event with permanent cards)
+      const sizes = (url.searchParams.get('sizes') || '8,8,8,7,7,7').split(',').map(Number);
+      const groups = sizes.map((_, i) => ({ id: String.fromCharCode(65 + i), name: `${String.fromCharCode(65 + i)} 组`, color: ['#E0A458', '#E9E2D0', '#7FA88B', '#8FA8C8', '#C98F9B', '#B5A0D6', '#D98C7A', '#9FC3B0', '#C9B26B'][i % 9] }));
+      const roster = [];
+      sizes.forEach((n, gi) => { for (let i = 0; i < n; i++) roster.push({ group: groups[gi].id }); });
+      const positions = roster.map((_, i) => ({ x: ((i * 37) % 100) / 100, y: ((i * 53) % 100) / 100 }));
+      const r = await h.rpc('game_admin_init_formal', { p_token: h.adminToken, p_groups: groups, p_roster: roster, p_positions: positions, p_seed: url.searchParams.get('seed') || '', p_confirm: 'INIT', p_name: 'Formal' });
+      if (url.searchParams.get('start') === '1') await h.start('formal');
+      return json(res, 200, { ok: r.ok, ...(await links(origin, 'formal')) });
+    }
     if (url.pathname === '/dev/chaos') { chaos = url.searchParams.get('mode') || 'ok'; return json(res, 200, { chaos }); }
     if (url.pathname === '/dev/reinit') {
       await h.rpc('game_admin_init_demo', { p_token: h.adminToken, p_seed: url.searchParams.get('seed') || '', p_confirm: 'INIT' });

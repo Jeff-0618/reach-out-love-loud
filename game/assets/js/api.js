@@ -43,6 +43,7 @@ export const api = {
   heartbeat: (event, screenId, version, lit, net) =>
     rpc('game_screen_heartbeat', { p_event: event, p_screen_id: screenId, p_version: version, p_lit: lit, p_net: net, p_ua: navigator.userAgent.slice(0, 150) }, { timeoutMs: 4000 }),
   playerState: (token, opt) => rpc('game_player_state', { p_join_token: token }, opt),
+  setName: (token, name) => rpc('game_set_name', { p_join_token: token, p_name: name }),
   claim: (token, code, requestId, generation) =>
     rpc('game_claim', { p_join_token: token, p_code: code, p_request_id: requestId, p_generation: generation }, { timeoutMs: 10000 }),
   admin: {
@@ -52,7 +53,7 @@ export const api = {
     overview: (t, event, limit = 300) => rpc('game_admin_overview', { p_token: t, p_event: event, p_claim_limit: limit }),
     validate: (t, event) => rpc('game_admin_validate', { p_token: t, p_event: event }),
     setStatus: (t, event, status) => rpc('game_admin_set_status', { p_token: t, p_event: event, p_status: status }),
-    reset: (t, event, confirm) => rpc('game_admin_reset', { p_token: t, p_event: event, p_confirm: confirm }),
+    reset: (t, event, confirm, start = false) => rpc('game_admin_reset', { p_token: t, p_event: event, p_confirm: confirm, p_start: !!start }),
     pieceAction: (t, event, no, action, note) =>
       rpc('game_admin_piece_action', { p_token: t, p_event: event, p_piece_no: no, p_action: action, p_note: note || null }),
     updateParticipant: (t, event, seq, name, clue, ageBand) =>
@@ -61,8 +62,9 @@ export const api = {
       rpc('game_admin_set_config', { p_token: t, p_event: event, p_show_names: showNames, p_show_targets: showTargets }),
     claimFor: (t, event, pieceNo, seq, note) =>
       rpc('game_admin_claim_for', { p_token: t, p_event: event, p_piece_no: pieceNo, p_player_seq: seq, p_note: note || null }),
-    regenJoin: (t, event, seq) => rpc('game_admin_regen_join', { p_token: t, p_event: event, p_seq: seq }),
-    regenQr: (t, event, pieceNo) => rpc('game_admin_regen_qr', { p_token: t, p_event: event, p_piece_no: pieceNo }),
+    // formal events print permanent cards: replacing one needs the typed word REGEN (the server refuses otherwise)
+    regenJoin: (t, event, seq, confirm) => rpc('game_admin_regen_join', { p_token: t, p_event: event, p_seq: seq, p_confirm: confirm || null }),
+    regenQr: (t, event, pieceNo, confirm) => rpc('game_admin_regen_qr', { p_token: t, p_event: event, p_piece_no: pieceNo, p_confirm: confirm || null }),
     screen: (t, event, action, payload) => rpc('game_admin_screen', { p_token: t, p_event: event, p_action: action, p_payload: payload || {} }),
     groupUpdate: (t, event, id, name, color) => rpc('game_admin_group_update', { p_token: t, p_event: event, p_group_id: id, p_name: name, p_color: color }),
     snapshot: (t, event, reason) => rpc('game_admin_snapshot', { p_token: t, p_event: event, p_reason: reason || 'manual' }),
