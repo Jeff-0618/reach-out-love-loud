@@ -99,6 +99,7 @@ Supabase PostgreSQL ── public.game_* 函数 (SECURITY DEFINER, 在函数内�
 
 1. **Supabase**：新建免费项目 → SQL Editor 依次执行
    * `supabase/migrations/20261202000000_game_core.sql`
+   * `supabase/migrations/20261204000000_game_hints.sql`（第 4 关「提示」：主持人分步向全部玩家开放「要找的人」的卡号 / 名字；可重复执行）
    * `select game.set_admin_passcode('<你自己设定的、≥10 位的管理员口令>');`
 2. 把项目的 **Project URL** 与 **anon / publishable key**（公开值）填进 `game/assets/js/config.js` 并提交。
    *不要*填 `service_role` / secret key。

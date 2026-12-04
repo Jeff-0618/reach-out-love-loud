@@ -1,12 +1,17 @@
 // Local stand-in for Supabase: runs the REAL migration SQL inside PGlite (WASM Postgres).
 // Used by the dev server and by the automated tests. Never imported by deployed code.
 import { PGlite } from '@electric-sql/pglite';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const MIGRATION = path.join(here, '..', 'supabase', 'migrations', '20261202000000_game_core.sql');
+const MIGRATION_DIR = path.join(here, '..', 'supabase', 'migrations');
+export const MIGRATION = path.join(MIGRATION_DIR, '20261202000000_game_core.sql');
+/** every migration file, oldest first (the core schema, then the small follow-ups such as the staged hints) */
+export async function migrationFiles() {
+  return (await readdir(MIGRATION_DIR)).filter((f) => f.endsWith('.sql')).sort().map((f) => path.join(MIGRATION_DIR, f));
+}
 export const DEV_PASSCODE = 'dev-passcode-123456';
 
 export async function createDb({ dataDir } = {}) {
@@ -14,7 +19,7 @@ export async function createDb({ dataDir } = {}) {
   await db.waitReady;
   const exists = await db.query(`select to_regclass('game.events') as t`);
   if (!exists.rows[0].t) {
-    await db.exec(await readFile(MIGRATION, 'utf8'));
+    for (const f of await migrationFiles()) await db.exec(await readFile(f, 'utf8'));
   }
 
   /** Mimics PostgREST: POST /rest/v1/rpc/<fn> with a JSON body of named params. */

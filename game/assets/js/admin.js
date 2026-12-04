@@ -1,11 +1,12 @@
 // Host console. The session token lives only in sessionStorage; EVERY call is authorised by the database.
-// Tabs: Dashboard · Painting map (click a piece) · Players (troubleshoot) · Big-screen remote · Logs · Setup.
+// Tabs: Dashboard · Hints (open "who to look for" to all players, step by step) · Painting map (click a piece) · Players (troubleshoot) · Big-screen remote · Logs · Setup.
 import { api, NetworkError } from './api.js';
 import { qrSvg, pieceQrUrl, joinUrl, prettyShort } from './qr.js';
 import { layoutSeeds } from './layout.mjs';
 import { currentArtwork, artAspect } from './artwork.js';
 import { buildLayout } from './puzzle-layout.mjs';
 import { buildCardsHtml } from './cards.mjs';
+import { cardCodes } from './cardcode.mjs';
 
 const ART = currentArtwork();        // the painting the big screen shows (config.js -> artwork)
 
@@ -27,7 +28,7 @@ let openDialog = false;
 const PALETTE = ['#E0A458', '#E9E2D0', '#7FA88B', '#8FA8C8', '#C98F9B', '#B5A0D6', '#D98C7A', '#9FC3B0', '#C9B26B'];
 const STATUS = { lobby: '未开始', running: '进行中', paused: '已暂停', completed: '已完成', ended: '已结束' };
 const OUT = { success: '成功', already_claimed: '已领取', wrong_group: '错误组别', invalid_code: '无效二维码', own_piece: '扫自己', not_running: '未开放', stale_generation: '旧一轮', admin_claim: '主持人点亮' };
-const TABS = [['dash', '总览'], ['map', '拼图地图'], ['players', '玩家 / 排障'], ['screen', '大荧幕遥控'], ['logs', '记录'], ['setup', '设置 / 初始化']];
+const TABS = [['dash', '总览'], ['hints', '提示'], ['map', '拼图地图'], ['players', '玩家 / 排障'], ['screen', '大荧幕遥控'], ['logs', '记录'], ['setup', '设置 / 初始化']];
 const fmt = (t) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—');
 const fmtT = (t) => (t ? new Date(t).toLocaleTimeString('zh-CN', { hour12: false }) : '—');
 const ago = (t) => { if (!t) return '从未'; const s = Math.max(0, Math.round((Date.now() - Date.parse(t)) / 1000)); return s < 60 ? `${s} 秒前` : s < 3600 ? `${Math.round(s / 60)} 分钟前` : `${Math.round(s / 3600)} 小时前`; };
@@ -279,6 +280,8 @@ function alertsHtml() {
     }
   }
   if (!ov.validation.ok) a.push(['bad', '数据校验失败：' + ov.validation.problems.join('；')]);
+  const hn = (ov.config && ov.config.hints) || {};
+  if (hn.code || hn.name) a.push(['info', `「提示」已向玩家开放：${[hn.code && '卡号', hn.name && '名字'].filter(Boolean).join(' + ')}（玩家手机上正在显示）。`, '<button class="btn small" data-tab="hints">管理提示</button>']);
   if (ov.screen && ov.screen.preview) a.push(['info', '大荧幕处于「彩排预览」—— 显示的是完成画面，不影响真实进度。', '<button class="btn small" data-do="preview-off">关闭预览</button>']);
   if (h.total_players && st.status !== 'completed') a.push(['info', `${h.online_players} / ${h.total_players} 位玩家的手机在线。`]);
   const blocked = (h.outcomes_10m.not_running || 0) + (h.outcomes_10m.stale_generation || 0);
@@ -343,6 +346,7 @@ function tabDash() {
 
 function tabMap() {
   const sel = selPiece && ov.pieces.find((p) => p.no === selPiece);
+  const codes = cardCodes(ov.participants);   // printed CARD codes (people) - not the A1/A2 labels of the jigsaw cells above
   // jigsaw view: one tile per group, one dot per person's piece (labelled A1, A2 ...) - the same layout the big screen uses
   const lay = buildLayout(ov.state.groups, ov.pieces.map((p) => ({ no: p.no, owner: p.owner_group })), { aspect: artAspect(ART), paint: { left: 0, top: 0, w: 1920, h: 1080 } });
   const sp = (p) => `${(p[0]).toFixed(5)} ${(p[1]).toFixed(5)}`;
@@ -359,7 +363,7 @@ function tabMap() {
   if (sel) {
     const lit = sel.status === 'claimed';
     detail = `<div class="pdetail"><h3>拼图 ${sel.no} ${lit ? '<span class="tag ok">已点亮</span>' : '<span class="tag">未领取</span>'}</h3>
-      <div class="kv"><span>归属组别</span><span>${esc(sel.owner_group)} 组（需要它的组）</span><span>持有人</span><span>${esc(sel.holder_name)}（${esc(sel.holder_group)} 组）</span>
+      <div class="kv"><span>归属组别</span><span>${esc(sel.owner_group)} 组（需要它的组）</span><span>持有人</span><span>卡号 ${esc(codes.get(sel.holder_seq))} · ${esc(sel.holder_name)}（${esc(sel.holder_group)} 组）</span>
       <span>短代码</span><span class="mono">${esc(prettyShort(sel.short_code))}</span>
       ${lit ? `<span>领取</span><span>${esc(sel.claimed_by || '主持人')} · ${fmtT(sel.claimed_at)}${sel.claimed_via === 'admin' ? '（手动）' : ''}</span>` : ''}</div>
       <div class="chips">
@@ -374,23 +378,30 @@ function tabMap() {
       <div class="legend"><span><i class="lit"></i>已点亮</span><span><i></i>未领取</span><span>「手」= 主持人手动点亮</span></div></section>
     <section class="card">${detail}
       <div class="eyebrow" style="margin-top:20px">全部拼图</div>
-      <div class="scroll-x"><table><thead><tr><th>#</th><th>归属组</th><th>持有人</th><th>状态</th><th>领取者</th></tr></thead><tbody>
-      ${ov.pieces.map((p) => `<tr class="clickrow ${selPiece === p.no ? 'selrow' : ''}" data-piece="${p.no}"><td>${p.no}</td><td>${esc(p.owner_group)}</td><td>${esc(p.holder_name)}</td><td>${p.status === 'claimed' ? '<span class="tag ok">已领取</span>' : '<span class="tag">未领取</span>'}</td><td>${p.status === 'claimed' ? esc(p.claimed_by || '主持人') : ''}</td></tr>`).join('')}
+      <div class="scroll-x"><table><thead><tr><th>#</th><th>归属组</th><th>持有人（卡号）</th><th>状态</th><th>领取者</th></tr></thead><tbody>
+      ${ov.pieces.map((p) => `<tr class="clickrow ${selPiece === p.no ? 'selrow' : ''}" data-piece="${p.no}"><td>${p.no}</td><td>${esc(p.owner_group)}</td><td><strong>${esc(codes.get(p.holder_seq))}</strong> ${esc(p.holder_name)}</td><td>${p.status === 'claimed' ? '<span class="tag ok">已领取</span>' : '<span class="tag">未领取</span>'}</td><td>${p.status === 'claimed' ? esc(p.claimed_by || '主持人') : ''}</td></tr>`).join('')}
       </tbody></table></div></section></div>`;
+}
+
+/** The player's own name, once they (or the host) have set one - empty while it is still the "玩家 NN" placeholder. */
+function seatName(seq) {
+  const p = ov.participants.find((x) => x.seq === seq);
+  return p && p.name_set ? p.name : '';
 }
 
 function tabPlayers() {
   const sel = selPlayer && ov.participants.find((p) => p.seq === selPlayer);
+  const codes = cardCodes(ov.participants);
   const rows = ov.participants.map((p) => {
     const on = p.age_s != null && p.age_s <= 20;
     return `<tr class="clickrow ${selPlayer === p.seq ? 'selrow' : ''}" data-player="${p.seq}"><td><span class="led ${on ? 'on' : p.age_s != null && p.age_s <= 120 ? 'warn' : 'off'}"></span>${on ? '在线' : p.age_s == null ? '未上线' : ago(p.last_seen)}</td>
-      <td>${p.seq}</td><td>${esc(p.name)}</td><td>${esc(p.group)}</td><td>${p.holder_piece_no ?? ''}</td><td>${p.scans}</td><td>${p.claimed_by_me}</td><td class="muted">${esc(p.target_name ? '→ ' + p.target_name : '')}</td></tr>`;
+      <td>${p.seq}</td><td><strong>${esc(codes.get(p.seq))}</strong></td><td>${esc(p.name)}</td><td>${esc(p.group)}</td><td>${p.holder_piece_no ?? ''}</td><td>${p.scans}</td><td>${p.claimed_by_me}</td><td>${p.target_seq ? `<strong>${esc(codes.get(p.seq))} 找 ${esc(codes.get(p.target_seq))}</strong> <span class="muted">${esc(seatName(p.target_seq))}</span>` : ''}</td></tr>`;
   }).join('');
   let drawer = '<p class="muted">点击一位玩家，查看他/她的扫码记录并排障。</p>';
   if (sel) {
     const mine = ov.claims.filter((c) => c.scanner_seq === sel.seq).slice(0, 8);
-    drawer = `<div class="drawer card" style="margin-top:14px"><h3 style="margin:0 0 4px">${esc(sel.name)} <span class="muted small">${esc(sel.group)} 组 · ${esc(sel.code)}</span></h3>
-      <p class="hint">${sel.age_s == null ? '从未打开过加入链接。' : `最近在线：${ago(sel.last_seen)}。`} 持有拼图 ${sel.holder_piece_no ?? '—'}；要找：${esc(sel.target_name || '—')}</p>
+    drawer = `<div class="drawer card" style="margin-top:14px"><h3 style="margin:0 0 4px">${esc(sel.name)} <span class="muted small">${esc(sel.group)} 组 · 卡号 ${esc(codes.get(sel.seq))}</span></h3>
+      <p class="hint">${sel.age_s == null ? '从未打开过加入链接。' : `最近在线：${ago(sel.last_seen)}。`} 持有拼图 ${sel.holder_piece_no ?? '—'}；<strong>${esc(codes.get(sel.seq))} 找 ${sel.target_seq ? esc(codes.get(sel.target_seq) + (seatName(sel.target_seq) ? ' · ' + seatName(sel.target_seq) : '')) : '—'}</strong></p>
       <div class="chips"><button class="chip-btn" data-act="claimfor" data-seq="${sel.seq}">✋ 代为点亮拼图…</button>
         <button class="chip-btn" data-act="showjoin" data-seq="${sel.seq}">显示加入二维码</button>
         <button class="chip-btn" data-copy="${esc(joinUrl(location.origin, sel.join_token))}">复制加入链接</button>
@@ -403,7 +414,50 @@ function tabPlayers() {
         <button class="btn small" data-act="saveplayer" data-seq="${sel.seq}">保存</button></div></div>`;
   }
   return `<section class="card"><div class="eyebrow">玩家（点击一行）</div>
-      <div class="scroll-x"><table><thead><tr><th>在线</th><th>#</th><th>姓名</th><th>组</th><th>持有拼图</th><th>扫码次数</th><th>已领取</th><th>要找的人</th></tr></thead><tbody>${rows}</tbody></table></div>${drawer}</section>`;
+      <div class="scroll-x"><table><thead><tr><th>在线</th><th>#</th><th>卡号</th><th>姓名</th><th>组</th><th>持有拼图</th><th>扫码次数</th><th>已领取</th><th>谁找谁（卡号）</th></tr></thead><tbody>${rows}</tbody></table></div>${drawer}</section>`;
+}
+
+/** 提示 (stage 4): tell EVERY player who they should look for, one step at a time. Step 1 = the card number, step 2 = the name.
+ *  The name always comes from the live player record, so a name typed in beforehand and one the player types on the day behave the same. */
+function tabHints() {
+  const h = (ov.config && ov.config.hints) || {};
+  const codes = cardCodes(ov.participants);
+  const bySeq = new Map(ov.participants.map((p) => [p.seq, p]));
+  const seekers = ov.participants.filter((p) => p.target_seq && bySeq.get(p.target_seq));
+  const unnamed = seekers.filter((p) => !bySeq.get(p.target_seq).name_set);
+  const n = ov.participants.length, online = ov.health ? ov.health.online_players : 0;
+  const card = (key, step, title, shows, on, extra) => `<section class="card"><div class="bar"><div class="eyebrow" style="margin:0">提示 ${step} · ${title}</div><span class="spacer"></span>
+      <span class="tag ${on ? 'ok' : ''}">${on ? '已开放 ✓' : '未开放'}</span></div>
+      <div class="stack" style="margin-top:10px"><p style="margin:0">${shows}</p>${extra || ''}
+        <div class="row">${on ? `<button class="btn" data-hint="${key}-off">收回这个提示</button>` : `<button class="btn primary" data-hint="${key}-on">开放给全部 ${n} 位玩家</button>`}</div></div></section>`;
+  const nameExtra = `<p class="hint" style="margin:0">${unnamed.length
+    ? `目前还有 <b>${unnamed.length}</b> 位玩家要找的人没有登记名字（${esc(unnamed.slice(0, 12).map((p) => codes.get(bySeq.get(p.target_seq).seq)).join('、'))}${unnamed.length > 12 ? '…' : ''}）。这些玩家开放后会看到「对方还没有输入名字」，对方一输入名字就会自动出现。`
+    : '所有人要找的对象都已经有名字了。'}</p>`;
+  const rows = ov.participants.map((p) => {
+    const t = p.target_seq ? bySeq.get(p.target_seq) : null;
+    return `<tr><td><strong>${esc(codes.get(p.seq))}</strong></td><td>${p.name_set ? esc(p.name) : '<span class="muted">（还没登记）</span>'}</td><td>${t ? `<strong>${esc(codes.get(t.seq))}</strong>` : '—'}</td><td>${t ? (t.name_set ? esc(t.name) : '<span class="muted">（还没登记）</span>') : ''}</td></tr>`;
+  }).join('');
+  return `<div class="grid2">
+    ${card('code', '①', '卡号', '玩家手机上会出现：<b>你要找的人 · F7</b>（印在对方二维码卡背面的号码）。', !!h.code)}
+    ${card('name', '②', '名字', '玩家手机上会加上对方的<b>名字</b>。', !!h.name, nameExtra)}</div>
+    <section class="card"><div class="bar"><div class="eyebrow" style="margin:0">怎么用</div><span class="spacer"></span>
+      <button class="btn small ghost" data-hint="all-off" ${h.code || h.name ? '' : 'disabled'}>全部收回</button></div>
+      <p class="hint">① 和 ② 是两个独立的开关：比如游戏开始 2 分钟后先开放「卡号」，第 4 分钟再开放「名字」。每个人看到的是<b>自己</b>要找的那一位；手机每 3 秒自动刷新，开放后几秒内出现。<br>
+      现在 ${online} / ${n} 位玩家的手机在线。重置游戏时，提示会自动全部收回。</p></section>
+    <section class="card"><div class="eyebrow">谁找谁 · 名字会随着玩家自己输入而自动更新</div>
+      <div class="scroll-x"><table><thead><tr><th>卡号</th><th>姓名</th><th>要找的卡号</th><th>对方姓名</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+async function doHint(act) {
+  const cur = (ov.config && ov.config.hints) || {};
+  let code = !!cur.code, name = !!cur.name, msg;
+  if (act === 'code-on') { code = true; msg = '「卡号」提示已开放'; }
+  else if (act === 'code-off') { code = false; msg = '「卡号」提示已收回'; }
+  else if (act === 'name-on') { name = true; msg = '「名字」提示已开放'; }
+  else if (act === 'name-off') { name = false; msg = '「名字」提示已收回'; }
+  else if (act === 'all-off') { code = false; name = false; msg = '提示已全部收回'; }
+  else return;
+  if (act.endsWith('-on') && !await askYes(`现在向全部 ${ov.participants.length} 位玩家开放「${act === 'code-on' ? '卡号' : '名字'}」提示？`, '玩家手机几秒内就会出现这条提示，你可以随时收回。')) return;
+  guard(() => api.admin.setHints(token, event, code, name), msg);
 }
 
 function tabScreen() {
@@ -493,7 +547,7 @@ function render(force = false) {
   const st = ov.state;
   $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout;
   const evOpts = events.map((e) => `<option value="${esc(e.slug)}" ${e.slug === event ? 'selected' : ''}>${esc(e.slug)} · ${esc(e.mode === 'demo' ? '5人 Demo' : '正式')} · ${esc(STATUS[e.status])}</option>`).join('');
-  const body = { dash: tabDash, map: tabMap, players: tabPlayers, screen: tabScreen, logs: tabLogs, setup: tabSetup }[tab]();
+  const body = { dash: tabDash, hints: tabHints, map: tabMap, players: tabPlayers, screen: tabScreen, logs: tabLogs, setup: tabSetup }[tab]();
   const y = window.scrollY;
   root.innerHTML = `
     <div class="ctrl"><div class="bar">
@@ -518,6 +572,7 @@ function bind() {
   root.querySelectorAll('tr[data-player]').forEach((b) => (b.onclick = () => { selPlayer = Number(b.dataset.player); render(); }));
   root.querySelectorAll('[data-claimfor-seq]').forEach((b) => (b.onclick = () => openClaimFor({ seq: Number(b.dataset.claimforSeq), no: Number(b.dataset.claimforNo) || null })));
   root.querySelectorAll('[data-act]').forEach((b) => (b.onclick = () => doAct(b)));
+  root.querySelectorAll('[data-hint]').forEach((b) => (b.onclick = () => doHint(b.dataset.hint)));
   root.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); toast('加入链接已复制'); } catch { prompt('复制这个加入链接：', b.dataset.copy); } }));
   root.querySelectorAll('[data-csv]').forEach((b) => (b.onclick = () => exportCsv(b.dataset.csv)));
   root.querySelectorAll('[data-fill]').forEach((b) => (b.onclick = () => { $('#b-text').value = b.dataset.fill; }));
@@ -606,8 +661,9 @@ function exportCsv(kind) {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
   const gname = Object.fromEntries(ov.state.groups.map((g) => [g.id, g.name]));
   if (kind === 'participants') {
-    download(`participants-${event}-${stamp}.csv`, [['编号', '显示名称', '组别', '年龄段', '人物线索', '持有拼图', '要找的人'],
-      ...ov.participants.map((p) => [p.code, p.name, gname[p.group] || p.group, p.age_band, p.clue, p.holder_piece_no, p.target_name])]);
+    const codes = cardCodes(ov.participants);
+    download(`participants-${event}-${stamp}.csv`, [['编号', '卡号', '显示名称', '组别', '年龄段', '人物线索', '持有拼图', '要找的人', '要找的卡号'],
+      ...ov.participants.map((p) => [p.code, codes.get(p.seq), p.name, gname[p.group] || p.group, p.age_band, p.clue, p.holder_piece_no, p.target_name, p.target_seq ? codes.get(p.target_seq) : ''])]);
   } else if (kind === 'qr') {
     download(`qr-assignment-${event}-${stamp}.csv`, [['参与者编号', '参与者', '所持拼图', '拼图归属组别', 'QR token 标识(缩略)', '短代码末4位', '加入凭证标识(缩略)'],
       ...ov.pieces.map((p) => { const pl = ov.participants.find((x) => x.seq === p.holder_seq); return [pl.code, pl.name, p.no, gname[p.owner_group] || p.owner_group, fp(p.qr_token), p.short_code.slice(-4), fp(pl.join_token)]; })]);

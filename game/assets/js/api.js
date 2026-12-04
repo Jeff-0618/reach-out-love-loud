@@ -60,6 +60,8 @@ export const api = {
       rpc('game_admin_update_participant', { p_token: t, p_event: event, p_seq: seq, p_name: name, p_clue: clue || null, p_age_band: ageBand || null }),
     setConfig: (t, event, showNames, showTargets) =>
       rpc('game_admin_set_config', { p_token: t, p_event: event, p_show_names: showNames, p_show_targets: showTargets }),
+    // staged hints for ALL players: code = the card number of the person to look for, name = that person's name
+    setHints: (t, event, code, name) => rpc('game_admin_set_hints', { p_token: t, p_event: event, p_code: !!code, p_name: !!name }),
     claimFor: (t, event, pieceNo, seq, note) =>
       rpc('game_admin_claim_for', { p_token: t, p_event: event, p_piece_no: pieceNo, p_player_seq: seq, p_note: note || null }),
     // formal events print permanent cards: replacing one needs the typed word REGEN (the server refuses otherwise)

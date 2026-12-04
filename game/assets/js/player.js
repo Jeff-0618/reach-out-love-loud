@@ -102,7 +102,7 @@ async function refresh(force = false) {
     const genChanged = ps && ps.generation !== s.generation;
     ps = s;
     if (genChanged) { pending = null; result = { kind: 'info', title: '新一轮游戏开始了', text: '可以重新开始寻找。' }; }
-    const next = JSON.stringify([s.version, s.generation, s.status, s.claimed, s.me, s.my_piece, s.group_progress, s.target, s.targets, s.history.length && s.history[0], !!pending, result, !!switchTo, renaming]);
+    const next = JSON.stringify([s.version, s.generation, s.status, s.claimed, s.me, s.my_piece, s.group_progress, s.target, s.targets, s.hint, s.history.length && s.history[0], !!pending, result, !!switchTo, renaming]);
     if (force || next !== sig) { sig = next; render(); }
   } catch (e) {
     setNet('down');
@@ -145,6 +145,7 @@ function render() {
       ${mode === 'demo' ? '<p class="tiny muted">5 人演示模式</p>' : ''}
     </section>
 
+    ${hintHtml()}
     ${targetsHtml()}
 
     <section class="card scan-card">
@@ -294,6 +295,19 @@ async function doClaim(raw, retry = false) {
     busy = false;
   }
   sig = ''; await refresh(true);
+}
+
+/** Staged hints the host opens during the game (step 1 = the card number, step 2 = the name): who should I look for?
+ *  Nothing is drawn until the host opens a step. A name that has not been entered yet is said so instead of showing a placeholder. */
+function hintHtml() {
+  const h = ps.hint;
+  if (!h || (!h.code && !h.name && !h.name_pending)) return '';
+  const parts = [];
+  if (h.code) parts.push(`<div class="hint-code"><span class="hint-badge">${esc(h.code)}</span>${h.group ? `<span class="hint-group">${esc(h.group.name)}</span>` : ''}</div>`);
+  if (h.name) parts.push(`<div class="hint-name">${esc(h.name)}</div>`);
+  else if (h.name_pending) parts.push('<p class="tiny muted">对方还没有输入名字 —— 先用卡号找找看。</p>');
+  if (h.code && ps.mode === 'formal') parts.push('<p class="tiny muted">卡号就印在对方二维码卡背面的大字上。</p>');
+  return `<section class="card clue hint-card" aria-label="提示"><div class="eyebrow">提示 · 你要找的人</div>${parts.join('')}</section>`;
 }
 
 /** Only when the host switched hints on (the 5-person demo): who do we still need to find? */
