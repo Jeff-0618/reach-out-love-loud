@@ -5,6 +5,7 @@ import { api, NetworkError } from './api.js';
 import { qrSvg, pieceQrUrl, extractCode, prettyShort } from './qr.js';
 import { startScanner, cameraSupported } from './scanner.js';
 import { GameAudio } from './audio.js';
+import { createPoller } from './poller.mjs';
 
 const LS_TOKEN = 'hl.join.v1';
 const SS_PENDING_CODE = 'hl.pendingCode.v1';
@@ -85,28 +86,44 @@ function renderJoin(msg) {
 }
 
 // ------------------------------------------------------------ polling
-async function refresh(force = false) {
-  if (!token) return renderJoin();
+// ONE state request at a time: a poll that is still waiting for the server is never joined by a second one, and a forced refresh
+// (after a scan, a link change...) that arrives meanwhile simply runs right after it. Resolves true when the server answered.
+let refreshing = null, refreshAgain = false;
+function refresh(force = false) {
+  if (refreshing) { refreshAgain = refreshAgain || force; return refreshing; }
+  refreshing = (async () => {
+    let f = force, ok = true;
+    do { refreshAgain = false; ok = await loadState(f); f = true; } while (refreshAgain);
+    return ok;
+  })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function loadState(force) {
+  if (!token) { if (force || !$('#join-form')) renderJoin(); return true; }      // (a poll must not wipe a link the player is pasting)
   try {
     const s = await api.playerState(token, { timeoutMs: 7000 });
     setNet('ok');
     if (!s.ok) {
       if (s.error === 'UNAUTHORIZED') {
         store.del(LS_TOKEN); ps = null;
-        if (switchTo) { token = switchTo; switchTo = null; store.set(LS_TOKEN, token); return refresh(true); }
+        if (switchTo) { token = switchTo; switchTo = null; store.set(LS_TOKEN, token); return loadState(true); }
         token = null;
-        return renderJoin('这个登录二维码无效，或已被工作人员更换。请向工作人员确认。');
+        renderJoin('这个登录二维码无效，或已被工作人员更换。请向工作人员确认。');
+        return true;
       }
-      return;
+      return false;
     }
     const genChanged = ps && ps.generation !== s.generation;
     ps = s;
     if (genChanged) { pending = null; result = { kind: 'info', title: '新一轮游戏开始了', text: '可以重新开始寻找。' }; }
     const next = JSON.stringify([s.version, s.generation, s.status, s.claimed, s.me, s.my_piece, s.group_progress, s.target, s.targets, s.hint, s.history.length && s.history[0], !!pending, result, !!switchTo, renaming]);
     if (force || next !== sig) { sig = next; render(); }
+    return true;
   } catch (e) {
     setNet('down');
     if (!ps) app.innerHTML = '<section class="card center"><p class="notice warn" role="alert">网络暂时不稳定，正在重试连接…</p></section>';
+    return false;
   }
 }
 
@@ -403,9 +420,11 @@ $('#manual-form').addEventListener('submit', async (e) => {
 // ------------------------------------------------------------ start
 readHash();
 window.addEventListener('hashchange', () => { readHash(); refresh(true); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-window.addEventListener('online', () => refresh());
+// The regular poll (see poller.mjs): one request at a time, +-15 % jitter so 50 phones never ask in the same instant, it eases off by
+// itself when the server is slow or the network is bad, sleeps while the phone is locked and wakes within 0.4 s when it is used again.
+const poller = createPoller(() => (busy ? true : refresh()), { interval: 3000, maxDelay: 8000 });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poller.kick(); });
+window.addEventListener('online', () => poller.kick());
 setNet('connecting');
-refresh(true);
-setInterval(() => { if (!document.hidden && !busy) refresh(); }, 3000);
+refresh(true).finally(() => poller.start(false));
 void sleep;

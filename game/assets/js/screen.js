@@ -13,6 +13,8 @@ import { Sky } from './sky.js';
 import { GameAudio } from './audio.js';
 import { easeOutCubic, easeInOutSine } from './ease.mjs';
 import { currentArtwork } from './artwork.js';
+import { FrameGovernor } from './frame-governor.mjs';
+import { keepAwake } from './wakelock.mjs';
 
 const qs = new URLSearchParams(location.search);
 const EVENT = (qs.get('e') || CONFIG.defaultEvent || 'demo').toLowerCase();
@@ -23,6 +25,8 @@ const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2
 
 const mqReduced = matchMedia('(prefers-reduced-motion: reduce)');
 let calm = qs.get('calm') === '1' || ls.get(LS_CALM) === '1' || mqReduced.matches;
+let autoLite = false;             // the page lightened itself because this computer could not keep up (never saved; the host can switch back with C)
+const governor = new FrameGovernor();
 const audio = new GameAudio();
 audio.volume = Number(ls.get(LS_VOL) ?? 60) / 100;
 audio.muted = qs.get('mute') === '1' || ls.get(LS_MUTE) === '1';
@@ -314,6 +318,10 @@ let lastSky = 0, lastFrame = performance.now(), lastLift = -1;
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(100, now - lastFrame); lastFrame = now;
+  if (!calm && governor.sample(now, document.hidden)) {            // sustained < 20 fps: switch to the light drawing BEFORE the room sees it stutter
+    autoLite = true; setCalm(true, false); renderNetText();
+    console.warn('[screen] this computer cannot keep up (< 20 fps): calm drawing switched on automatically');
+  }
 
   // piece animations
   for (let i = 0; i < anims.length; i++) {
@@ -347,7 +355,7 @@ function frame(now) {
   if (FULL) { $('#scrim').style.opacity = Math.max(0, (asm.e - 0.85) / 0.15).toFixed(3); if (lift !== lastLift) $('#glow').style.opacity = (0.7 * lift).toFixed(3); }
 
   // sky behind the tiles: ~30fps (1fps when calm); the finished painting covers it, so it idles then
-  const skyEvery = asm.e >= 1 ? 2000 : calm ? 1000 : 33;
+  const skyEvery = asm.e >= 1 ? 2000 : calm ? 1000 : 50;       // (stars twinkle over seconds - 20 fps is indistinguishable from 30)
   if (now - lastSky > skyEvery || skyDirty || lift !== lastLift) {
     lastLift = lift;
     sky.reduced = calm;
@@ -419,6 +427,7 @@ function renderNetText() {
   if (net === 'ok') t.textContent = '已同步 ' + new Date(lastOkAt).toLocaleTimeString('zh-CN', { hour12: false });
   else if (net === 'down') t.textContent = '同步中断';
   else t.textContent = '连接中';
+  if (autoLite) t.textContent += ' · 已自动简化动画';
 }
 const banners = new Map();
 function showBanner(text, key = 'x') { banners.set(key, text); paintBanner(); }
@@ -434,8 +443,10 @@ function showNoEvent(s) {
 
 async function poll() {
   let delay = document.hidden ? 3000 : 1000;
+  const t0 = performance.now();
   try {
     const s = await api.state(EVENT, { timeoutMs: 4500 });
+    delay = Math.min(6000, Math.max(delay, 2 * (performance.now() - t0)));     // a slow server is never asked faster than it can answer
     const wasDown = net === 'down';
     fails = 0; lastOkAt = Date.now(); setNet('ok'); hideBanner('backend'); renderNetText();
     if (wasDown || s.version !== lastVersion || !s.ok || first) { lastVersion = s.version ?? -1; applyState(s); }
@@ -445,7 +456,7 @@ async function poll() {
     if (fails >= 2) setNet('down');
     delay = Math.min(8000, 1000 * Math.pow(1.6, Math.min(fails, 6)));
   }
-  setTimeout(poll, delay);
+  setTimeout(poll, delay * (0.9 + Math.random() * 0.2));             // +-10 %: two screens (or a screen and a rehearsal) never stay in lock-step
 }
 
 // heartbeat so the admin can see this screen is in sync
@@ -482,7 +493,9 @@ $('#btn-sound').addEventListener('click', async () => {
   if (!audio.muted) enableSound();
 });
 $('#volume').addEventListener('input', (e) => { audio.setVolume(e.target.value / 100); ls.set(LS_VOL, e.target.value); if (audio.muted) { audio.setMuted(false); ls.set(LS_MUTE, '0'); } syncSoundBtn(); });
-function setCalm(v) { calm = v; ls.set(LS_CALM, v ? '1' : '0'); document.body.classList.toggle('calm', v); $('#btn-calm').setAttribute('aria-pressed', String(v)); sky.reduced = v; skyDirty = true; if (scene) scene.calm = v; }
+function setCalm(v, persist = true) {
+  if (persist) { ls.set(LS_CALM, v ? '1' : '0'); autoLite = false; governor.reset(performance.now()); }   // the host's own choice wins; the governor then watches again
+  calm = v; document.body.classList.toggle('calm', v); $('#btn-calm').setAttribute('aria-pressed', String(v)); sky.reduced = v; skyDirty = true; if (scene) scene.calm = v; }
 $('#btn-calm').addEventListener('click', () => setCalm(!calm));
 const toggleFull = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen && document.documentElement.requestFullscreen().catch(() => {}); };
 $('#btn-full').addEventListener('click', toggleFull);
@@ -503,6 +516,7 @@ addEventListener('mousemove', wake); addEventListener('keydown', wake); wake();
 // ------------------------------------------------------------ boot
 addEventListener('resize', fit);
 fit(); setCalm(calm); syncSoundBtn();
+keepAwake();                                       // the projector laptop must not dim, sleep or start a screen saver during the show
 requestAnimationFrame(frame);
 poll();
 if (qs.get('autostart') === '1') startShow(qs.get('mute') !== '1');

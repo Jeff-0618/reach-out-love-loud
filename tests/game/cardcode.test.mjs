@@ -3,10 +3,50 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDb, DEV_PASSCODE } from '../../dev/db.mjs';
 import { layoutSeeds } from '../../game/assets/js/layout.mjs';
-import { cardCodes } from '../../game/assets/js/cardcode.mjs';
+import { cardCodes, printedSeatGroups, usesPrintedLayout } from '../../game/assets/js/cardcode.mjs';
 
 const letter = (i) => String.fromCharCode(65 + i);
 const SIZES_45 = [8, 8, 8, 7, 7, 7];
+
+test('printed seat layout: seats 1-45 never move; 46+ continue D,E,F,A,B,C and keep the groups balanced at every head-count', () => {
+  const g45 = printedSeatGroups(45);
+  assert.equal(g45.join(''), 'A'.repeat(8) + 'B'.repeat(8) + 'C'.repeat(8) + 'D'.repeat(7) + 'E'.repeat(7) + 'F'.repeat(7));
+  const g50 = printedSeatGroups(50);
+  assert.deepEqual(g50.slice(0, 45), g45, 'the first 45 seats are exactly what was printed');
+  assert.deepEqual(g50.slice(45), ['D', 'E', 'F', 'A', 'B']);
+  const codes = cardCodes(g50.map((group, i) => ({ seq: i + 1, group })));
+  assert.deepEqual([46, 47, 48, 49, 50].map((s) => codes.get(s)), ['D8', 'E8', 'F8', 'A9', 'B9']);
+  for (let s = 1; s <= 45; s++) assert.equal(codes.get(s), cardCodes(g45.map((group, i) => ({ seq: i + 1, group }))).get(s), `seat ${s} keeps its printed code`);
+  for (let n = 39; n <= 120; n++) {                       // prefix property + balance
+    const g = printedSeatGroups(n), cnt = 'ABCDEF'.split('').map((x) => g.filter((y) => y === x).length);
+    assert.equal(g.length, n);
+    assert.deepEqual(g, printedSeatGroups(120).slice(0, n), 'a smaller head-count is a prefix of a bigger one');
+    if (n >= 45) assert.ok(Math.max(...cnt) - Math.min(...cnt) <= 1, `head-count ${n}: sizes ${cnt}`);
+    assert.ok(cnt.every((c) => c > 0), `head-count ${n}: every group has somebody`);
+  }
+  assert.deepEqual('ABCDEF'.split('').map((x) => g50.filter((y) => y === x).length), [9, 9, 8, 8, 8, 8]);
+  assert.equal(usesPrintedLayout(50, 6), true); assert.equal(usesPrintedLayout(50, 5), false); assert.equal(usesPrintedLayout(20, 6), false);
+});
+
+test('a 50-seat event on the printed layout: valid, every code unique, everybody finds somebody from another group exactly once', async () => {
+  const h = await createDb();
+  await h.db.query(`select game.set_admin_passcode($1)`, [DEV_PASSCODE]);
+  const token = (await h.rpc('game_admin_login', { p_passcode: DEV_PASSCODE })).token;
+  const groups = 'ABCDEF'.split('').map((id) => ({ id, name: `${id} 组`, color: '#D5AC70' }));
+  const roster = printedSeatGroups(50).map((group) => ({ group }));
+  const init = await h.rpc('game_admin_init_formal', { p_token: token, p_groups: groups, p_roster: roster, p_positions: layoutSeeds(50, 'p50'), p_seed: 'p50', p_confirm: 'INIT', p_name: 'Formal' });
+  assert.equal(init.ok, true);
+  const ov = await h.rpc('game_admin_overview', { p_token: token, p_event: 'formal' });
+  assert.equal(ov.participants.length, 50);
+  const codes = cardCodes(ov.participants);
+  assert.equal(new Set(codes.values()).size, 50);
+  assert.deepEqual([46, 47, 48, 49, 50].map((s) => codes.get(s)), ['D8', 'E8', 'F8', 'A9', 'B9']);
+  const bySeq = new Map(ov.participants.map((p) => [p.seq, p]));
+  const targets = new Set();
+  for (const p of ov.participants) { assert.notEqual(bySeq.get(p.target_seq).group, p.group); targets.add(p.target_seq); }
+  assert.equal(targets.size, 50);
+  await h.close();
+});
 
 test('card codes follow seat order inside each group (A1..A8, B1..B8, C1..C8, D1..D7, E1..E7, F1..F7)', () => {
   const ps = []; SIZES_45.forEach((n, gi) => { for (let i = 0; i < n; i++) ps.push({ seq: ps.length + 1, group: letter(gi) }); });

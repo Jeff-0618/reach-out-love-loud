@@ -27,9 +27,12 @@ export class Sky {
   }
 
   resize() {
+    // The sky is only soft gradients, stars and mist: it looks the same drawn at 1600x900 and stretched by CSS to a 4K projector,
+    // but costs a fraction of the pixel work every frame (the painting itself stays crisp - it is a separate canvas).
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const fit = Math.min(1, 1600 / Math.max(1, innerWidth * dpr), 900 / Math.max(1, innerHeight * dpr));
     // never allow a zero-size canvas (hidden/background pane reports 0x0) - it would break the ridge loop below
-    const w = Math.max(320, Math.min(Math.round(innerWidth * dpr), 2560)), h = Math.max(180, Math.min(Math.round(innerHeight * dpr), 1440));
+    const w = Math.max(320, Math.round(innerWidth * dpr * fit)), h = Math.max(180, Math.round(innerHeight * dpr * fit));
     this.c.width = w; this.c.height = h; this.w = w; this.h = h;
   }
 

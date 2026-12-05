@@ -6,7 +6,9 @@ import { layoutSeeds } from './layout.mjs';
 import { currentArtwork, artAspect } from './artwork.js';
 import { buildLayout } from './puzzle-layout.mjs';
 import { buildCardsHtml } from './cards.mjs';
-import { cardCodes } from './cardcode.mjs';
+import { cardCodes, printedSeatGroups, usesPrintedLayout, PRINTED_GROUPS } from './cardcode.mjs';
+import { createPoller } from './poller.mjs';
+import { keepAwake } from './wakelock.mjs';
 
 const ART = currentArtwork();        // the painting the big screen shows (config.js -> artwork)
 
@@ -21,7 +23,14 @@ const del = (k) => { try { sessionStorage.removeItem(k); } catch { /* noop */ } 
 let token = get(SS);
 let event = new URLSearchParams(location.search).get('e') || get(SS + '.event') || 'demo';
 let tab = get(SS + '.tab') || 'dash';
-let ov = null, events = [], timer = null, toastT;
+let ov = null, events = [], toastT;
+let lastSig = '', pollCount = 0, loading = null, loadAgain = null;
+// The host console asks the server every ~3 s, ONE request at a time (see poller.mjs): no pile-up when the Wi-Fi is slow, it eases off by
+// itself, and it sleeps while the tab is hidden.
+const poller = createPoller(() => load(), { interval: 3000, maxDelay: 6000 });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poller.kick(); });
+window.addEventListener('online', () => poller.kick());
+keepAwake();                         // the host laptop must not dim or sleep in the middle of the show
 let selPiece = null, selPlayer = null;
 let logFilter = { outcome: '', seq: '' };
 let openDialog = false;
@@ -80,7 +89,7 @@ const outClass = (c) => (c.outcome === 'success' || c.outcome === 'admin_claim' 
 
 // ---------------------------------------------------------------- login
 function renderLogin(msg) {
-  clearInterval(timer);
+  poller.stop();
   $('#who').textContent = '';
   root.innerHTML = `<section class="card" style="max-width:420px;margin:40px auto">
     <h1 class="h1">主持人登录</h1>
@@ -103,30 +112,55 @@ async function logout(e) { e && e.preventDefault(); try { await api.admin.logout
 function expired() { token = null; del(SS); renderLogin('登录已过期，请重新登录。'); }
 
 // ---------------------------------------------------------------- data
-async function load(first = false, force = false) {
-  if (!token) return renderLogin();
+/** What on the screen can actually change: everything in the overview EXCEPT clocks. Online/offline lights are bucketed, and relative
+ *  times ("3 分钟前") get a 30 s bucket, so an idle console is not rebuilt every 3 s (no flicker, no lost scroll position or half-made click). */
+function ovSig(r) {
+  const band = (a) => (a == null ? 'n' : a <= 20 ? 'on' : a <= 120 ? 'w' : 'off');
+  return JSON.stringify(r, (k, v) => (k === 'server_time' || k === 'last_seen' || k === 'age_s' ? undefined : v))
+    + '|' + r.participants.map((p) => band(p.age_s)).join('') + '|' + r.screens.map((s) => band(s.age_s)).join('') + '|' + Math.floor(Date.now() / 30000);
+}
+/** One load at a time. A forced load (the host just pressed something) that arrives while a poll is running is run right after it. */
+function load(first = false, force = false) {
+  if (loading) { loadAgain = { first: loadAgain ? loadAgain.first || first : first, force: loadAgain ? loadAgain.force || force : force }; return loading; }
+  loading = (async () => {
+    let ok = await loadOnce(first, force);
+    while (loadAgain) { const a = loadAgain; loadAgain = null; ok = await loadOnce(a.first, a.force); }
+    return ok;
+  })().finally(() => { loading = null; });
+  return loading;
+}
+async function loadOnce(first, force) {
+  if (!token) { renderLogin(); return true; }
   try {
-    const evs = await api.admin.events(token);
-    if (!evs.ok) return expired();
-    events = evs.events;
+    if (first || force || !events.length || ++pollCount % 5 === 0) {     // the list of events hardly ever changes: not every 3 s
+      const evs = await api.admin.events(token);
+      if (!evs.ok) { expired(); return true; }
+      events = evs.events;
+    }
     if (!events.find((e) => e.slug === event) && events.length) event = events[0].slug;
-    if (!events.length) { ov = null; return renderEmpty(); }
-    const r = await api.admin.overview(token, event);
-    if (!r.ok) { if (r.error === 'UNAUTHORIZED') return expired(); return renderEmpty(); }
-    ov = r; render(force); refreshFingerprint();
-    if (first) { clearInterval(timer); timer = setInterval(() => { if (!document.hidden) load(); }, 3000); }
+    if (!events.length) { ov = null; renderEmpty(); return true; }
+    const r = await api.admin.overview(token, event, tab === 'logs' ? 300 : 80);   // the long scan history is only needed on the 记录 tab
+    if (!r.ok) { if (r.error === 'UNAUTHORIZED') { expired(); return true; } renderEmpty(); return true; }
+    ov = r;
+    const sig = event + '|' + ovSig(r);
+    if (force || sig !== lastSig) { if (render(force) !== false) lastSig = sig; }
+    refreshFingerprint();
+    if (first) poller.start(false);
+    return true;
   } catch (e) {
     $('#who').textContent = e instanceof NetworkError ? '⚠ 网络不稳定，重试中…' : '⚠ ' + e.message;
+    if (first) poller.start(false);
+    return false;
   }
 }
 function renderEmpty() {
   $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout;
   root.innerHTML = `<section class="card"><h1 class="h1">还没有初始化游戏</h1>
-    <p class="muted">正式活动：45 人 6 组（8、8、8、7、7、7），每人一张固定不变的二维码卡。人数和组数之后还可以在「设置」里调整。</p>
-    <div class="row"><button id="init-formal" class="btn primary" type="button">初始化 45 人正式活动</button>
+    <p class="muted">正式活动：50 个座位 6 组（9、9、8、8、8、8），每人一张固定不变的二维码卡；前 45 个座位的分组和已印的卡片一致。人数和组数之后还可以在「设置」里调整。</p>
+    <div class="row"><button id="init-formal" class="btn primary" type="button">初始化 50 人正式活动</button>
     <button id="init-demo" class="btn ghost" type="button">初始化 5 人 Demo</button></div></section>`;
   $('#init-demo').onclick = () => doInitDemo();
-  $('#init-formal').onclick = () => doInitFormal({ total: 45, groups: 6 });
+  $('#init-formal').onclick = () => doInitFormal({ total: 50, groups: 6 });
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -207,7 +241,9 @@ async function doInitFormal(preset) {
     if (rows.length > total) return toast(`名单有 ${rows.length} 个名字，超过总人数 ${total}`);
     groups = Array.from({ length: groupsN }, (_, i) => ({ id: String.fromCharCode(65 + i), name: `${String.fromCharCode(65 + i)} 组`, color: PALETTE[i % PALETTE.length] }));
     roster = [];
-    balancedSizes(total, groupsN).forEach((size, gi) => { for (let i = 0; i < size; i++) { const r = { group: groups[gi].id }; if (rows[roster.length]) r.name = rows[roster.length][0]; roster.push(r); } });
+    // the printed cards fix every seat's group (colour + code on paper): 6 groups and 39..120 people follow that layout (seats 46+ continue D,E,F,A,B,C...)
+    (usesPrintedLayout(total, groupsN) ? printedSeatGroups(total) : balancedSizes(total, groupsN).flatMap((size, gi) => Array(size).fill(groups[gi].id)))
+      .forEach((gid) => { const r = { group: gid }; if (rows[roster.length]) r.name = rows[roster.length][0]; roster.push(r); });
   }
   const n = roster.length, sizes = {};
   roster.forEach((r) => { sizes[r.group] = (sizes[r.group] || 0) + 1; });
@@ -504,7 +540,7 @@ function tabLogs() {
 
 function tabSetup() {
   const isFormal = (events.find((e) => e.slug === event) || {}).mode === 'formal';
-  const fTotal = isFormal ? ov.participants.length : 45, fGroups = isFormal ? ov.state.groups.length : 6;
+  const fTotal = isFormal ? ov.participants.length : 50, fGroups = isFormal ? ov.state.groups.length : 6;
   const snaps = ov.snapshots.map((s) => `<tr><td>${fmt(s.at)}</td><td>${esc(s.reason)}</td><td>${s.claimed} 块</td><td><button class="btn small" data-restore="${s.id}">恢复这个…</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">还没有快照（每次重置前会自动保存）。</td></tr>';
   const groups = ov.state.groups.map((g) => `<tr><td>${esc(g.id)}</td><td><input class="inline-input" data-gname="${esc(g.id)}" value="${esc(g.name)}" maxlength="30"></td><td><input type="color" data-gcolor="${esc(g.id)}" value="${esc(g.color)}"></td><td><button class="btn small" data-gsave="${esc(g.id)}">保存</button></td></tr>`).join('');
   return `<div class="grid2">
@@ -524,7 +560,7 @@ function tabSetup() {
             <label class="small">名称 <input id="f-name" class="inline-input" value="裹着心的光"></label>
             <label class="small">随机种子(选填) <input id="f-seed" class="inline-input" style="width:110px"></label></div>
           <p class="hint" id="f-preview"></p>
-          <p class="hint">人数还没定？先按 45 人，之后改了数字再点一次即可：<b>每个座位的两张二维码永远不变</b>，已印好的卡不会作废（多出来的座位就用多印的备用卡）。名字可以不填，玩家第一次进来会自己输入。</p>
+          <p class="hint">人数还没定？先按 50 人，之后改了数字再点一次即可：<b>每个座位的两张二维码永远不变</b>，已印好的卡不会作废。6 组、39–120 人时，座位的分组固定跟已印卡片一致（1–45 号：A8 B8 C8 D7 E7 F7；46 号起依次补 D、E、F、A、B、C…），所以改人数不会让任何一张卡的颜色或卡号对不上。没有人拿的座位，对应的拼图由主持人「手动点亮」。名字可以不填，玩家第一次进来会自己输入。</p>
           <details><summary>（选填）粘贴名单</summary>
             <p class="hint">每行一个名字，按座位 1、2、3… 的顺序对应；也可以写成「姓名,组别」来指定分组。不粘贴也完全可以。</p>
             <textarea id="f-roster" class="text-input" placeholder="小明&#10;小红"></textarea></details>
@@ -543,7 +579,7 @@ function tabSetup() {
 function render(force = false) {
   const a = document.activeElement;
   // don't clobber a field the host is typing in (polling re-renders every 3 s) unless explicitly forced
-  if (!force && (openDialog || (a && a.id !== 'pass' && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))) { $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout; return; }
+  if (!force && (openDialog || (a && a.id !== 'pass' && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))) { $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout; return false; }
   const st = ov.state;
   $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout;
   const evOpts = events.map((e) => `<option value="${esc(e.slug)}" ${e.slug === event ? 'selected' : ''}>${esc(e.slug)} · ${esc(e.mode === 'demo' ? '5人 Demo' : '正式')} · ${esc(STATUS[e.status])}</option>`).join('');
@@ -594,7 +630,7 @@ function bind() {
   if ($('#c-names')) { $('#c-names').onchange = cfg; $('#c-targets').onchange = cfg; }
   const prev = () => {
     const t = Number($('#f-total').value), g = Number($('#f-groups').value);
-    $('#f-preview').textContent = t >= 2 && g >= 2 && g <= 26 && Number.isInteger(t) && Number.isInteger(g) ? `将分成 ${g} 组：${balancedSizes(t, g).join('、')} 人（共 ${t} 人）` : '请填写总人数（2–200）和组数（2–26）';
+    $('#f-preview').textContent = t >= 2 && g >= 2 && g <= 26 && Number.isInteger(t) && Number.isInteger(g) ? `将分成 ${g} 组：${(usesPrintedLayout(t, g) ? PRINTED_GROUPS.map((id) => printedSeatGroups(t).filter((x) => x === id).length) : balancedSizes(t, g)).join('、')} 人（共 ${t} 人）${usesPrintedLayout(t, g) ? '，座位分组与已印的卡片一致' : ''}` : '请填写总人数（2–200）和组数（2–26）';
   };
   if ($('#f-total')) { $('#f-total').oninput = prev; $('#f-groups').oninput = prev; prev(); }
   if ($('#lf-out')) { $('#lf-out').onchange = (e) => { logFilter.outcome = e.target.value; render(true); }; $('#lf-seq').onchange = (e) => { logFilter.seq = e.target.value; render(true); }; }
@@ -657,7 +693,7 @@ function download(name, rows) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
-function exportCsv(kind) {
+async function exportCsv(kind) {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
   const gname = Object.fromEntries(ov.state.groups.map((g) => [g.id, g.name]));
   if (kind === 'participants') {
@@ -671,8 +707,11 @@ function exportCsv(kind) {
     download(`puzzle-status-${event}-${stamp}.csv`, [['拼图编号', '归属组别', '持有人', '是否领取', '领取者', '领取时间', '领取方式'],
       ...ov.pieces.map((p) => [p.no, gname[p.owner_group] || p.owner_group, p.holder_name, p.status === 'claimed' ? '是' : '否', p.claimed_by || (p.status === 'claimed' ? '主持人' : ''), p.claimed_at || '', p.claimed_via || ''])]);
   } else if (kind === 'claims') {
+    // the live view only keeps the latest scans; the audit export asks for the full history
+    let all = ov.claims;
+    try { const full = await api.admin.overview(token, event, 2000); if (full && full.ok) all = full.claims; } catch { /* fall back to what is on screen */ }
     download(`scan-audit-${event}-${stamp}.csv`, [['扫描时间', '轮次', '参与者', '参与者组', '目标拼图', '结果', '原因说明', '已撤回', '请求ID'],
-      ...ov.claims.map((c) => [c.at, c.generation, c.scanner_name, c.scanner_group, c.piece_no, OUT[c.outcome] || c.outcome, explain(c), c.superseded ? '是' : '', c.request_id])]);
+      ...all.map((c) => [c.at, c.generation, c.scanner_name, c.scanner_group, c.piece_no, OUT[c.outcome] || c.outcome, explain(c), c.superseded ? '是' : '', c.request_id])]);
   } else if (kind === 'audit') {
     download(`admin-audit-${event}-${stamp}.csv`, [['时间', '操作者', '操作', '详情'], ...ov.audit.map((a) => [a.at, a.actor, a.action, JSON.stringify(a.detail)])]);
   }
