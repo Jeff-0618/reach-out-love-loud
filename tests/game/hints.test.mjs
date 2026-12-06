@@ -102,8 +102,8 @@ test('a name typed in beforehand shows at once, and is still the name if the pla
     assert.equal(hint.name_pending, false);
   }
   const seeker = ov.participants[0], target = ov.participants.find((p) => p.seq === seeker.target_seq);
-  await h.rpc('game_set_name', { p_join_token: target.join_token, p_name: 'Renamed' });
-  assert.equal((await phone(h, seeker)).hint.name, 'Renamed');
+  assert.equal((await h.rpc('game_set_name', { p_join_token: target.join_token, p_name: 'Renamed' })).error, 'NAME_LOCKED');
+  assert.equal((await phone(h, seeker)).hint.name, target.name);
   await h.close();
 });
 

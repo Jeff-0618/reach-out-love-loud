@@ -247,7 +247,7 @@ describe('players type their own name', () => {
     await h.close();
   });
 
-  test('bad names, unknown tokens and rapid renaming are refused', async () => {
+  test('bad names, unknown tokens and attempts to replace a registered name are refused', async () => {
     const h = await boot();
     await h.initFormal(SIZES_45);
     const me = (await h.overview()).participants[0];
@@ -255,8 +255,9 @@ describe('players type their own name', () => {
     assert.equal((await h.rpc('game_set_name', { p_join_token: me.join_token, p_name: 'x'.repeat(21) })).error, 'BAD_NAME');
     assert.equal((await h.rpc('game_set_name', { p_join_token: 'f'.repeat(32), p_name: 'Eve' })).error, 'UNAUTHORIZED');
     assert.equal((await h.rpc('game_set_name', { p_join_token: null, p_name: 'Eve' })).error, 'UNAUTHORIZED');
-    for (let i = 0; i < 10; i++) assert.equal((await h.rpc('game_set_name', { p_join_token: me.join_token, p_name: 'Name' + i })).ok, true);
-    assert.equal((await h.rpc('game_set_name', { p_join_token: me.join_token, p_name: 'Too many' })).error, 'RATE_LIMITED');
+    assert.equal((await h.rpc('game_set_name', { p_join_token: me.join_token, p_name: 'First name' })).ok, true);
+    for (let i = 0; i < 10; i++) assert.equal((await h.rpc('game_set_name', { p_join_token: me.join_token, p_name: 'Name' + i })).error, 'NAME_LOCKED');
+    assert.equal((await h.rpc('game_set_name', { p_join_token: me.join_token, p_name: 'First name' })).already_set, true);
     await h.close();
   });
 

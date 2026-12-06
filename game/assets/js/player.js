@@ -6,10 +6,11 @@ import { qrSvg, pieceQrUrl, extractCode, prettyShort } from './qr.js';
 import { startScanner, cameraSupported } from './scanner.js';
 import { GameAudio } from './audio.js';
 import { createPoller } from './poller.mjs';
+import { createLoginIdentity, printedCardCode } from './login-identity.mjs';
 
 const LS_TOKEN = 'hl.join.v1';
 const SS_PENDING_CODE = 'hl.pendingCode.v1';
-const SS_SKIP_NAME = 'hl.skipName.v1';
+const SS_TOKEN = 'hl.join.tab.v2';
 const audio = new GameAudio();
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
@@ -24,15 +25,16 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
   : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let token = store.get(LS_TOKEN);
-let switchTo = null;      // another person's login QR was opened on this phone: ask before switching
+const identity = createLoginIdentity(store.get(SS_TOKEN, true) || store.get(LS_TOKEN));
+let token = identity.token;
+if (token) store.set(SS_TOKEN, token, true);
 let ps = null;            // last good player state from the server
 let net = 'connecting';   // connecting | ok | down
 let pending = null;       // {code, reqId, gen} claim sent but not confirmed (network failure)
 let result = null;        // last claim result card
 let busy = false;
 let scanner = null;
-let renaming = false;
+let nameBusy = false;
 const soundedRequests = new Set();
 let sig = '';
 
@@ -50,15 +52,30 @@ const OUTCOME_LABEL = {
 };
 
 // ------------------------------------------------------------ boot / identity
+function useIdentity(next) {
+  const changed = identity.adopt(next);
+  token = identity.token;
+  store.set(SS_TOKEN, token, true); store.set(LS_TOKEN, token);
+  if (changed) {
+    ps = null; pending = null; result = null; busy = false; nameBusy = false; sig = '';
+    store.del(SS_PENDING_CODE, true);
+    closeScanner(); const manual = $('#manual'); if (manual) manual.hidden = true;
+    app.innerHTML = '<section class="card center"><p>正在读取这张卡的身份…</p></section>';
+  }
+}
+function clearIdentity() {
+  const old = token; identity.clear(); token = null;
+  store.del(SS_TOKEN, true);
+  if (store.get(LS_TOKEN) === old) store.del(LS_TOKEN);
+}
+
 function readHash() {
   const h = location.hash.replace(/^#/, '');
   if (!h) return;
   const params = new URLSearchParams(h);
   const j = params.get('j'), p = params.get('p');
   if (j && /^[0-9a-f]{20,200}$/i.test(j)) {
-    const next = j.toLowerCase();
-    if (token && token !== next) switchTo = next;           // never silently become somebody else
-    else { token = next; store.set(LS_TOKEN, token); }
+    useIdentity(j); // the card just scanned always wins over any remembered account
   }
   if (p) store.set(SS_PENDING_CODE, p.slice(0, 400), true);
   history.replaceState(null, '', location.pathname + location.search);
@@ -81,7 +98,7 @@ function renderJoin(msg) {
     const raw = $('#join-input').value.trim();
     const m = raw.match(/[#?&]j=([0-9a-fA-F]{20,200})/) || raw.match(/^([0-9a-fA-F]{20,200})$/);
     if (!m) return renderJoin('这不像有效的登录链接，请向工作人员确认。');
-    token = m[1].toLowerCase(); store.set(LS_TOKEN, token); switchTo = null;
+    useIdentity(m[1]);
     await refresh(true);
   });
 }
@@ -102,14 +119,14 @@ function refresh(force = false) {
 
 async function loadState(force) {
   if (!token) { if (force || !$('#join-form')) renderJoin(); return true; }      // (a poll must not wipe a link the player is pasting)
+  const request = identity.capture();
   try {
-    const s = await api.playerState(token, { timeoutMs: 7000 });
+    const s = await api.playerState(request.token, { timeoutMs: 7000 });
+    if (!identity.isCurrent(request)) return true;
     setNet('ok');
     if (!s.ok) {
       if (s.error === 'UNAUTHORIZED') {
-        store.del(LS_TOKEN); ps = null;
-        if (switchTo) { token = switchTo; switchTo = null; store.set(LS_TOKEN, token); return loadState(true); }
-        token = null;
+        clearIdentity(); ps = null;
         renderJoin('这个登录二维码无效，或已被工作人员更换。请向工作人员确认。');
         return true;
       }
@@ -118,10 +135,11 @@ async function loadState(force) {
     const genChanged = ps && ps.generation !== s.generation;
     ps = s;
     if (genChanged) { pending = null; result = { kind: 'info', title: '新一轮游戏开始了', text: '可以重新开始寻找。' }; }
-    const next = JSON.stringify([s.version, s.generation, s.status, s.claimed, s.me, s.my_piece, s.group_progress, s.target, s.targets, s.hint, s.history.length && s.history[0], !!pending, result, !!switchTo, renaming]);
+    const next = JSON.stringify([s.version, s.generation, s.status, s.claimed, s.me, s.my_piece, s.group_progress, s.target, s.targets, s.hint, s.history.length && s.history[0], !!pending, result, nameBusy]);
     if (force || next !== sig) { sig = next; render(); }
     return true;
   } catch (e) {
+    if (!identity.isCurrent(request)) return true;
     setNet('down');
     if (!ps) app.innerHTML = '<section class="card center"><p class="notice warn" role="alert">网络暂时不稳定，正在重试连接…</p></section>';
     return false;
@@ -140,22 +158,22 @@ function render() {
   if (!ps) return;
   // never rebuild the page while the player is typing a name
   const a = document.activeElement;
-  if (a && a.id === 'name-input' && a.value !== a.defaultValue) return;
+  if (ps.me.name_set === false && a && a.id === 'name-input' && a.value !== a.defaultValue) return;
   const me = ps.me, mp = ps.my_piece;
   const gp = ps.group_progress;
-  const canScan = ps.status === 'running' && me.active !== false;
+  const canScan = ps.status === 'running' && me.active !== false && me.name_set !== false;
   const statusNote = me.active === false ? '<p class="notice info">这是备用卡，请联系工作人员启用后再参与寻找。</p>'
+    : me.name_set === false ? '<p class="notice info">请先填写名字，保存后才能扫码。</p>'
     : ps.status !== 'running' ? `<p class="notice info">${esc(NOT_RUNNING[ps.status] || '')}</p>` : '';
   const pct = gp.needed ? Math.round((100 * gp.claimed) / gp.needed) : 0;
 
   app.innerHTML = `
-    ${switchHtml()}
     ${resultHtml()}
     <section class="card id-card" style="--g:${esc(me.group.color)}">
       <div class="id-row">
-        <div class="avatar" aria-hidden="true">${esc(String(me.seq).padStart(2, '0'))}</div>
+        <div class="avatar" aria-label="我的卡号">${esc(ps.mode === 'formal' ? printedCardCode(me.seq, me.group.id) : String(me.seq).padStart(2, '0'))}</div>
         <div class="id-main">
-          <div class="name">${esc(me.name)} <button class="linkbtn" data-act="rename" type="button">改名</button></div>
+          <div class="name">${esc(me.name)}</div>
           <div class="meta"><span class="gdot"></span><strong class="gname">${esc(me.group.name)}</strong></div>
         </div>
         <span class="pill s-${esc(ps.status)}">${esc(STATUS_LABEL[ps.status] || ps.status)}</span>
@@ -192,24 +210,15 @@ function render() {
   const nf = $('#name-form'); if (nf) nf.addEventListener('submit', onName);
 }
 
-/** "type your name" - shown the first time, or when the player taps "改名" */
+/** One registration per card. The database also enforces this for older phone pages. */
 function nameHtml() {
-  const first = ps.me.name_set === false && !store.get(SS_SKIP_NAME, true);
-  if (!first && !renaming) return '';
+  if (ps.me.name_set !== false) return '<p class="tiny muted">姓名已登记，不能更改。</p>';
   return `<form id="name-form" class="nameform" autocomplete="off">
-      <label class="tiny muted" for="name-input">${first ? '第一次进来：请输入你的名字（大荧幕上会显示）' : '修改名字'}</label>
-      <div class="row"><input id="name-input" class="text-input" maxlength="20" value="${first ? '' : esc(ps.me.name)}" placeholder="你的名字" style="flex:1;min-width:0">
-        <button class="btn primary" type="submit">保存</button>
-        <button class="btn ghost small" data-act="skipname" type="button">${first ? '稍后' : '取消'}</button></div>
-    </form>`;
-}
-
-/** another person's login QR was opened on this phone */
-function switchHtml() {
-  if (!switchTo) return '';
-  return `<section class="card notice-card warn" role="alert"><strong>这部手机已登录为「${esc(ps.me.name)}」</strong>
-    <p>你刚才扫描的是另一个人的登录二维码。要换成那个人吗？</p>
-    <div class="row"><button class="btn ghost" data-act="keep-me" type="button">保持我自己</button><button class="btn danger" data-act="switch" type="button">换成那个人</button></div></section>`;
+    <label class="tiny muted" for="name-input">请输入你的名字，保存后不能更改，请确认后提交。</label>
+    <div class="row"><input id="name-input" class="text-input" maxlength="20" placeholder="你的名字" style="flex:1;min-width:0">
+      <button id="name-save" class="btn primary" type="submit" ${nameBusy ? 'disabled' : ''}>${nameBusy ? '保存中…' : '确认名字'}</button></div>
+    <p id="name-feedback" class="tiny muted" role="status"></p>
+  </form>`;
 }
 
 function resultHtml() {
@@ -244,13 +253,26 @@ function historyHtml() {
 
 async function onName(e) {
   e.preventDefault();
-  const v = $('#name-input').value.trim();
-  if (!v) return;
+  if (nameBusy || !ps || ps.me.name_set !== false) return;
+  const v = $('#name-input').value.trim(); if (!v) return;
+  const request = identity.capture(); nameBusy = true;
+  const button = $('#name-save'); if (button) { button.disabled = true; button.textContent = '保存中…'; }
   try {
-    const r = await api.setName(token, v);
-    if (r.ok) { renaming = false; store.del(SS_SKIP_NAME, true); sig = ''; await refresh(true); }
-    else { result = { kind: 'warn', title: r.error === 'RATE_LIMITED' ? '改得太频繁了' : '名字不可用', text: r.error === 'RATE_LIMITED' ? '请稍后再改。' : '请输入 1–20 个字。' }; sig = ''; render(); }
-  } catch { result = { kind: 'error', title: '没有保存', text: '网络暂时不稳定，请再点一次保存。' }; sig = ''; render(); }
+    const r = await api.setName(request.token, v);
+    if (!identity.isCurrent(request)) return;
+    if (r.ok || r.error === 'NAME_LOCKED') {
+      if (r.error === 'NAME_LOCKED') result = { kind: 'info', title: '这张卡已有登记姓名', text: `已登记为「${r.name}」，不能更改。请确认你拿的是自己的登录卡。` };
+      nameBusy = false; sig = ''; await refresh(true);
+    } else { const feedback = $('#name-feedback'); if (feedback) feedback.textContent = '请输入 1–20 个字。'; }
+  } catch {
+    if (!identity.isCurrent(request)) return;
+    const feedback = $('#name-feedback'); if (feedback) feedback.textContent = '网络暂时不稳定，尚未确认保存，请再提交一次。';
+  } finally {
+    if (identity.isCurrent(request)) {
+      nameBusy = false;
+      const save = $('#name-save'); if (save) { save.disabled = false; save.textContent = '确认名字'; }
+    }
+  }
 }
 
 function onAct(e) {
@@ -259,17 +281,14 @@ function onAct(e) {
   else if (a === 'retry' && pending) doClaim(pending.code, true);
   else if (a === 'confirm-deeplink') { const c = store.get(SS_PENDING_CODE, true); store.del(SS_PENDING_CODE, true); if (c) doClaim(c); }
   else if (a === 'cancel-deeplink') { store.del(SS_PENDING_CODE, true); sig = ''; render(); }
-  else if (a === 'rename') { renaming = true; sig = ''; render(); const i = $('#name-input'); if (i) { i.focus(); i.select(); } }
-  else if (a === 'skipname') { store.set(SS_SKIP_NAME, '1', true); renaming = false; sig = ''; render(); }
-  else if (a === 'keep-me') { switchTo = null; sig = ''; render(); }
-  else if (a === 'switch') { token = switchTo; switchTo = null; store.set(LS_TOKEN, token); ps = null; result = null; sig = ''; refresh(true); }
 }
 
 // ------------------------------------------------------------ claiming
 const LOGIN_QR = /[#?&]j=[0-9a-f]{20,}/i;
 
 async function doClaim(raw, retry = false) {
-  if (busy || !ps) return;
+  if (busy || !ps || ps.me.name_set === false) return;
+  const request = identity.capture();
   if (LOGIN_QR.test(String(raw))) {        // somebody scanned a LOGIN card in the puzzle scanner: explain, do not bother the server
     result = { kind: 'warn', title: '这是登录二维码', text: '登录二维码只用来进入页面。请扫描对方的「拼图二维码」。' };
     sig = ''; render(); return;
@@ -283,14 +302,16 @@ async function doClaim(raw, retry = false) {
   result = { kind: 'pending', title: '正在向服务器确认…', text: '' };
   sig = ''; render();
   try {
-    let r = await api.claim(token, code, reqId, gen);
+    let r = await api.claim(request.token, code, reqId, gen);
+    if (!identity.isCurrent(request)) return;
     if (r.outcome === 'stale_generation' && !retry) {
       // The host reset the game after this phone last refreshed. A FRESH scan is simply valid in the new round:
       // learn the current round from the reply and scan again, so the player never has to rescan by hand.
       gen = r.generation;
       pending = { code, reqId: uuid(), gen };
       ps.generation = gen;                      // we now know the new round: do not announce it over the claim result
-      r = await api.claim(token, code, pending.reqId, gen);
+      r = await api.claim(request.token, code, pending.reqId, gen);
+      if (!identity.isCurrent(request)) return;
     }
     pending = null;
     setNet('ok');
@@ -303,6 +324,7 @@ async function doClaim(raw, retry = false) {
       }
     }
   } catch (e) {
+    if (!identity.isCurrent(request)) return;
     if (e instanceof NetworkError) {
       setNet('down');
       result = { kind: 'error', title: '没有确认', text: '网络暂时不稳定，这次领取尚未确认，请重试。', retry: true };
@@ -311,8 +333,9 @@ async function doClaim(raw, retry = false) {
       result = { kind: 'error', title: '服务器暂时无法处理', text: '请稍后再试，或联系工作人员。' };
     }
   } finally {
-    busy = false;
+    if (identity.isCurrent(request)) busy = false;
   }
+  if (!identity.isCurrent(request)) return;
   sig = ''; await refresh(true);
 }
 
@@ -367,7 +390,7 @@ function describe(r) {
     case 'rate_limited':
       return { kind: 'warn', title: '操作太频繁', text: '请稍候几秒再试。' };
     case 'unauthorized':
-      store.del(LS_TOKEN); token = null;
+      clearIdentity();
       return { kind: 'error', title: '身份无效', text: '请向工作人员确认你的登录二维码。' };
     default:
       return { kind: 'error', title: '出了点问题', text: '请稍后重试，或联系工作人员。' };
