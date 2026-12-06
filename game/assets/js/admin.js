@@ -21,7 +21,7 @@ const set = (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* noop */
 const del = (k) => { try { sessionStorage.removeItem(k); } catch { /* noop */ } };
 
 let token = get(SS);
-let event = new URLSearchParams(location.search).get('e') || get(SS + '.event') || 'demo';
+let event = new URLSearchParams(location.search).get('e') || get(SS + '.event') || 'formal';
 let tab = get(SS + '.tab') || 'dash';
 let ov = null, events = [], toastT;
 let lastSig = '', pollCount = 0, loading = null, loadAgain = null;
@@ -132,7 +132,7 @@ async function loadOnce(first, force) {
     if (first || force || !events.length || ++pollCount % 5 === 0) {     // the list of events hardly ever changes: not every 3 s
       const evs = await api.admin.events(token);
       if (!evs.ok) { expired(); return true; }
-      events = evs.events;
+      events = evs.events.filter((e) => e.mode !== 'demo');   // the 5-person demo is retired: only the real event is shown
     }
     if (!events.find((e) => e.slug === event) && events.length) event = events[0].slug;
     if (!events.length) { ov = null; renderEmpty(); return true; }
@@ -208,7 +208,7 @@ async function doReset(start = false) {
 /** Move every piece's glowing seed to suit the active painting (links, QR codes and progress stay as they are). */
 async function syncPositions() {
   const n = ov.pieces.length;
-  const positions = event === 'demo' && ART.demoSeeds.length === n ? ART.demoSeeds : layoutSeeds(n, 'formal', artAspect(ART));
+  const positions = layoutSeeds(n, 'formal', artAspect(ART));
   guard(() => api.admin.setPositions(token, event, positions), '拼图位置已同步到当前画作');
 }
 function defaultClaimer(no) {
@@ -520,7 +520,7 @@ function render(force = false) {
   if (!force && (openDialog || (a && a.id !== 'pass' && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))) { $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout; return false; }
   const st = ov.state;
   $('#who').innerHTML = '已登录 · <a href="#" id="logout">退出</a>'; $('#logout').onclick = logout;
-  const evOpts = events.map((e) => `<option value="${esc(e.slug)}" ${e.slug === event ? 'selected' : ''}>${esc(e.slug)} · ${esc(e.mode === 'demo' ? '5人 Demo' : '正式')} · ${esc(STATUS[e.status])}</option>`).join('');
+  const evOpts = events.map((e) => `<option value="${esc(e.slug)}" ${e.slug === event ? 'selected' : ''}>${esc(e.slug === 'formal' ? '正式活动' : e.slug)} · ${esc(STATUS[e.status])}</option>`).join('');
   const body = { dash: tabDash, hints: tabHints, map: tabMap, players: tabPlayers, screen: tabScreen, logs: tabLogs, setup: tabSetup }[tab]();
   const y = window.scrollY;
   root.innerHTML = `

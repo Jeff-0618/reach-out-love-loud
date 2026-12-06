@@ -59,13 +59,13 @@ test('the Excel list: card->card and name->name, sorted by group, one row per se
     { seq: 2, group: 'B', name: '小红', target_seq: 3 },
     { seq: 3, group: 'A', name: '玩家 3', target_seq: 2 },
   ];
-  assert.equal(PAIR_HEADER.length, 7);
+  assert.equal(PAIR_HEADER.length, 8);
   assert.deepEqual(pairRows(ps, { A: 'A 组', B: 'B 组' }), [
-    ['A1', '小明', 'A 组', 'B1', '小红', 'B 组', 'A1 找 B1'],
-    ['A2', '玩家 3', 'A 组', 'B1', '小红', 'B 组', 'A2 找 B1'],
-    ['B1', '小红', 'B 组', 'A2', '玩家 3', 'A 组', 'B1 找 A2'],
+    ['A1', '小明', 'A 组', 'B1', '小红', 'B 组', 'A 组 → B 组', 'A1 找 B1'],
+    ['A2', '玩家 3', 'A 组', 'B1', '小红', 'B 组', 'A 组 → B 组', 'A2 找 B1'],
+    ['B1', '小红', 'B 组', 'A2', '玩家 3', 'A 组', 'B 组 → A 组', 'B1 找 A2'],
   ]);
-  assert.deepEqual(pairRows([{ seq: 1, group: 'A', name: 'x' }], {}), [['A1', 'x', 'A', '', '', '', '']], 'a seat that has nobody to find still gets a row');
+  assert.deepEqual(pairRows([{ seq: 1, group: 'A', name: 'x' }], {}), [['A1', 'x', 'A', '', '', '', '', '']], 'a seat that has nobody to find still gets a row');
   assert.deepEqual(pairRows(null), []);
 });
 

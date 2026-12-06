@@ -10,6 +10,7 @@ import { readFile, stat, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSeededDb, DEV_PASSCODE } from './db.mjs';
+import { seatPlan } from '../game/assets/js/cardcode.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 8787);
@@ -84,10 +85,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/dev/links') return json(res, 200, await links(origin, url.searchParams.get('e') || 'demo'));
     if (url.pathname === '/dev/formal') {            // e.g. /dev/formal?sizes=8,8,8,7,7,7&start=1   (a 45-person formal event with permanent cards)
-      const sizes = (url.searchParams.get('sizes') || '8,8,8,7,7,7').split(',').map(Number);
+      // ?plan=7,8,7,7,7,7,8  -> the real 51-person layout: A..G use the first n PRINTED cards of their letter (seat numbers skip), G = new cards from seat 51
+      const plan = url.searchParams.get('plan');
+      const sizes = (plan || url.searchParams.get('sizes') || '8,8,8,7,7,7').split(',').map(Number);
       const groups = sizes.map((_, i) => ({ id: String.fromCharCode(65 + i), name: `${String.fromCharCode(65 + i)} 组`, color: ['#E0A458', '#E9E2D0', '#7FA88B', '#8FA8C8', '#C98F9B', '#B5A0D6', '#D98C7A', '#9FC3B0', '#C9B26B'][i % 9] }));
       const roster = [];
-      sizes.forEach((n, gi) => { for (let i = 0; i < n; i++) roster.push({ group: groups[gi].id }); });
+      if (plan) roster.push(...seatPlan(Object.fromEntries(sizes.map((n, i) => [String.fromCharCode(65 + i), n]))));
+      else sizes.forEach((n, gi) => { for (let i = 0; i < n; i++) roster.push({ group: groups[gi].id }); });
       const positions = roster.map((_, i) => ({ x: ((i * 37) % 100) / 100, y: ((i * 53) % 100) / 100 }));
       const r = await h.rpc('game_admin_init_formal', { p_token: h.adminToken, p_groups: groups, p_roster: roster, p_positions: positions, p_seed: url.searchParams.get('seed') || '', p_confirm: 'INIT', p_name: 'Formal' });
       if (url.searchParams.get('start') === '1') await h.start('formal');
@@ -107,7 +111,7 @@ const server = http.createServer(async (req, res) => {
       const real = await readFile(path.join(root, 'game/assets/js/config.js'), 'utf8');
       const art = (real.match(/artwork:\s*'(\w+)'/) || [])[1] || 'vanloo';
       res.writeHead(200, { 'Content-Type': MIME['.js'], 'Cache-Control': 'no-store' });
-      return res.end(`export const CONFIG = { supabaseUrl: '', supabaseKey: '', defaultEvent: 'demo', artwork: '${art}' };\n`);
+      return res.end(`export const CONFIG = { supabaseUrl: '', supabaseKey: '', defaultEvent: 'formal', artwork: '${art}' };\n`);
     }
     if (p.includes('..') || p.startsWith('/dev/') || p.startsWith('/supabase/') || p.startsWith('/tests/') || p.includes('node_modules') || p.startsWith('/.git')) {
       res.writeHead(404); return res.end('not found');

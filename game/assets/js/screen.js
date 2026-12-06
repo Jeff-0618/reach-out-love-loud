@@ -17,7 +17,7 @@ import { FrameGovernor } from './frame-governor.mjs';
 import { keepAwake } from './wakelock.mjs';
 
 const qs = new URLSearchParams(location.search);
-const EVENT = (qs.get('e') || CONFIG.defaultEvent || 'demo').toLowerCase();
+const EVENT = (qs.get('e') || CONFIG.defaultEvent || 'formal').toLowerCase();
 const $ = (s) => document.querySelector(s);
 const LS_CALM = 'hl.screen.calm', LS_VOL = 'hl.screen.vol', LS_MUTE = 'hl.screen.mute';
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* noop */ } } };
@@ -438,7 +438,7 @@ function paintBanner() {
   b.hidden = !t; if (t) b.textContent = t;
 }
 function showNoEvent(s) {
-  showBanner(s.error === 'NO_EVENT' ? '游戏尚未初始化 — 请在 Admin 页面初始化 Demo' : '后端未就绪', 'noevent');
+  showBanner(s.error === 'NO_EVENT' ? '游戏尚未初始化 — 请联系技术人员' : '后端未就绪', 'noevent');
 }
 
 async function poll() {

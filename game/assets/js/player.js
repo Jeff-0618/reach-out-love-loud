@@ -140,7 +140,7 @@ function render() {
   // never rebuild the page while the player is typing a name
   const a = document.activeElement;
   if (a && a.id === 'name-input' && a.value !== a.defaultValue) return;
-  const me = ps.me, mp = ps.my_piece, mode = ps.mode;
+  const me = ps.me, mp = ps.my_piece;
   const gp = ps.group_progress;
   const canScan = ps.status === 'running';
   const statusNote = ps.status !== 'running' ? `<p class="notice info">${esc(NOT_RUNNING[ps.status] || '')}</p>` : '';
@@ -159,7 +159,6 @@ function render() {
         <span class="pill s-${esc(ps.status)}">${esc(STATUS_LABEL[ps.status] || ps.status)}</span>
       </div>
       ${nameHtml()}
-      ${mode === 'demo' ? '<p class="tiny muted">5 人演示模式</p>' : ''}
     </section>
 
     ${hintHtml()}
@@ -327,7 +326,7 @@ function hintHtml() {
   return `<section class="card clue hint-card" aria-label="提示"><div class="eyebrow">提示 · 你要找的人</div>${parts.join('')}</section>`;
 }
 
-/** Only when the host switched hints on (the 5-person demo): who do we still need to find? */
+/** Only when the host switched hints on ("show_targets"): who do we still need to find? */
 function targetsHtml() {
   if (Array.isArray(ps.targets)) {
     if (!ps.targets.length) {

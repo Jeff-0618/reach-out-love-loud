@@ -10,7 +10,7 @@
 export const CONFIG = {
   supabaseUrl: 'https://tokwsptonggqsixwyufu.supabase.co',
   supabaseKey: 'sb_publishable_bFtJorkV7ZQV81OFtwaUvw_dLB2xgvt',
-  defaultEvent: 'demo',
+  defaultEvent: 'formal',
   artwork: 'nativity',        // which painting the big screen shows: 'nativity' | 'vanloo'  (see artwork.js)
 };
 
