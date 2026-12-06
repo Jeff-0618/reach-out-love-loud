@@ -4,6 +4,6 @@
     "type":  "module",
     "scripts":  {
                     "test":  "node --test model.test.mjs motion.test.mjs",
-                    "test:game":  "node --test tests/game"
+                    "test:game":  "node --test \"tests/game/*.test.mjs\""
                 }
 }

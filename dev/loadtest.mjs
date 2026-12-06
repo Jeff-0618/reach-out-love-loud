@@ -32,8 +32,8 @@ async function micro() {
   const { layoutSeeds } = await import('../game/assets/js/layout.mjs');
   const seats = num('seats', 50);
   const h = await createSeededDb({ seed: 'bench' });
-  const groups = 'ABCDEF'.split('').map((id) => ({ id, name: `${id} 组`, color: '#D5AC70' }));
   const roster = printedSeatGroups(seats).map((group) => ({ group }));
+  const groups = [...new Set(roster.map((r) => r.group))].map((id) => ({ id, name: `${id} 组`, color: '#D5AC70' }));
   const init = await h.rpc('game_admin_init_formal', { p_token: h.adminToken, p_groups: groups, p_roster: roster, p_positions: layoutSeeds(seats, 'bench'), p_seed: 'bench', p_confirm: 'INIT', p_name: 'Bench' });
   if (!init.ok) throw new Error('init failed ' + JSON.stringify(init));
   await h.start('formal');

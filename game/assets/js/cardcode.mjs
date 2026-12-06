@@ -3,20 +3,27 @@
 // Pure functions (no DOM) so the host console, the tests and any print helper share one definition.
 
 /** Which group every SEAT sits in on the PRINTED cards (the card colour and code are on paper, so this can never move).
- *  Seats 1-45 are fixed: A1-A8, B1-B8, C1-C8, D1-D7, E1-E7, F1-F7.  Seats 46+ continue D, E, F, A, B, C, D ... so the groups stay
- *  balanced at EVERY head-count from 45 up: 46 -> D8, 47 -> E8, 48 -> F8, 49 -> A9, 50 -> B9, 51 -> C9 ...  A smaller head-count just
- *  uses the first seats.  Used whenever the host initialises the formal event, so a re-init never disagrees with a printed card. */
-export const PRINTED_GROUPS = ['A', 'B', 'C', 'D', 'E', 'F'];
-const PRINTED_BASE = [8, 8, 8, 7, 7, 7];
+ *  Seats 1-45 are fixed:  A1-A8, B1-B8, C1-C8, D1-D7, E1-E7, F1-F7  (printed first).
+ *  Seats 46-50 were printed as a top-up:  D8, E8, F8, A9, B9.
+ *  Seats 51+ are the 7th group G (added when the head-count grew to 55): G1-G5.  Nothing already printed changes.
+ *  A smaller head-count just uses the first seats.  Used whenever the formal event is (re)built, so it never disagrees with a printed card. */
+export const PRINTED_GROUPS = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+const PRINTED_BASE = [8, 8, 8, 7, 7, 7];          // seats 1-45
+const TOPUP = ['D', 'E', 'F', 'A', 'B'];           // seats 46-50
+export const PRINTED_LAST_SEAT = 55;               // the last seat that has a printed card layout (G5)
 export function printedSeatGroups(total) {
   const out = [];
-  PRINTED_GROUPS.forEach((g, gi) => { for (let i = 0; i < PRINTED_BASE[gi]; i++) out.push(g); });
-  if (total <= out.length) return out.slice(0, total);
-  for (let s = out.length; s < total; s++) out.push(PRINTED_GROUPS[(3 + (s - 45)) % 6]);
-  return out;
+  PRINTED_BASE.forEach((n, gi) => { for (let i = 0; i < n; i++) out.push(PRINTED_GROUPS[gi]); });
+  out.push(...TOPUP);
+  while (out.length < total) out.push('G');
+  return out.slice(0, total);
 }
-/** Does the printed-card layout apply to this head-count / number of groups? (6 groups, every group present) */
-export const usesPrintedLayout = (total, groups) => groups === 6 && Number.isInteger(total) && total >= 39 && total <= 120;
+
+/** Card colour per group on the printed cards: [colour name, ink colour]. G (gold) is the colour added for the 7th group. */
+export const CARD_COLORS = {
+  A: ['红', '#B3262E'], B: ['绿', '#1F6B3A'], C: ['蓝', '#1E4D8C'], D: ['紫', '#5E3A8C'],
+  E: ['橙', '#C4560F'], F: ['青', '#0E7480'], G: ['金', '#7D6200'],
+};
 
 export function cardCodes(participants) {
   const next = {}, out = new Map();
@@ -25,4 +32,16 @@ export function cardCodes(participants) {
     out.set(p.seq, `${p.group}${next[p.group]}`);
   }
   return out;
+}
+
+/** The "who finds whom" list for the host's Excel: one row per seat, sorted by group then card number.
+ *  Columns: card, name, group, card to find, name of that person, their group, "A2 找 F7". */
+export const PAIR_HEADER = ['卡号', '姓名', '组别', '要找的卡号', '要找的人姓名', '要找的人组别', '谁找谁'];
+export function pairRows(participants, groupName = {}) {
+  const ps = participants || [], codes = cardCodes(ps), bySeq = new Map(ps.map((p) => [p.seq, p]));
+  const gn = (g) => groupName[g] || g;
+  return [...ps].sort((a, b) => String(a.group).localeCompare(String(b.group)) || a.seq - b.seq).map((p) => {
+    const t = p.target_seq ? bySeq.get(p.target_seq) : null;
+    return [codes.get(p.seq), p.name || '', gn(p.group), t ? codes.get(t.seq) : '', t ? t.name || '' : '', t ? gn(t.group) : '', t ? `${codes.get(p.seq)} 找 ${codes.get(t.seq)}` : ''];
+  });
 }

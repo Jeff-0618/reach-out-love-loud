@@ -64,17 +64,11 @@ export const api = {
     setHints: (t, event, code, name) => rpc('game_admin_set_hints', { p_token: t, p_event: event, p_code: !!code, p_name: !!name }),
     claimFor: (t, event, pieceNo, seq, note) =>
       rpc('game_admin_claim_for', { p_token: t, p_event: event, p_piece_no: pieceNo, p_player_seq: seq, p_note: note || null }),
-    // formal events print permanent cards: replacing one needs the typed word REGEN (the server refuses otherwise)
-    regenJoin: (t, event, seq, confirm) => rpc('game_admin_regen_join', { p_token: t, p_event: event, p_seq: seq, p_confirm: confirm || null }),
-    regenQr: (t, event, pieceNo, confirm) => rpc('game_admin_regen_qr', { p_token: t, p_event: event, p_piece_no: pieceNo, p_confirm: confirm || null }),
     screen: (t, event, action, payload) => rpc('game_admin_screen', { p_token: t, p_event: event, p_action: action, p_payload: payload || {} }),
     groupUpdate: (t, event, id, name, color) => rpc('game_admin_group_update', { p_token: t, p_event: event, p_group_id: id, p_name: name, p_color: color }),
     snapshot: (t, event, reason) => rpc('game_admin_snapshot', { p_token: t, p_event: event, p_reason: reason || 'manual' }),
     restore: (t, event, id, confirm) => rpc('game_admin_restore', { p_token: t, p_event: event, p_snapshot_id: id, p_confirm: confirm }),
     setPositions: (t, event, positions) => rpc('game_admin_set_positions', { p_token: t, p_event: event, p_positions: positions }),
     changePasscode: (t, oldPass, newPass) => rpc('game_admin_change_passcode', { p_token: t, p_old: oldPass, p_new: newPass }),
-    initDemo: (t, seed, confirm) => rpc('game_admin_init_demo', { p_token: t, p_seed: seed || '', p_confirm: confirm }),
-    initFormal: (t, groups, roster, positions, seed, confirm, name) =>
-      rpc('game_admin_init_formal', { p_token: t, p_groups: groups, p_roster: roster, p_positions: positions, p_seed: seed || '', p_confirm: confirm, p_name: name || 'Formal Event' }, { timeoutMs: 30000 }),
   },
 };
