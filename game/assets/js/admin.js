@@ -32,10 +32,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) poll
 window.addEventListener('online', () => poller.kick());
 keepAwake();                         // the host laptop must not dim or sleep in the middle of the show
 let selPiece = null, selPlayer = null;
+let rosterNotice = null;
 let logFilter = { outcome: '', seq: '' };
 let openDialog = false;
 const STATUS = { lobby: '未开始', running: '进行中', paused: '已暂停', completed: '已完成', ended: '已结束' };
-const OUT = { success: '成功', already_claimed: '已领取', wrong_group: '错误组别', invalid_code: '无效二维码', own_piece: '扫自己', not_running: '未开放', stale_generation: '旧一轮', admin_claim: '主持人点亮' };
+const OUT = { success: '成功', already_claimed: '已领取', wrong_group: '错误组别', invalid_code: '无效二维码', own_piece: '扫自己', not_running: '未开放', stale_generation: '旧一轮', admin_claim: '主持人点亮', reserve_player: '备用卡未启用', reserve_card: '对方卡片未启用' };
 const TABS = [['dash', '总览'], ['hints', '提示'], ['map', '拼图地图'], ['players', '玩家 / 排障'], ['screen', '大荧幕遥控'], ['logs', '记录'], ['setup', '设置']];
 const fmt = (t) => (t ? new Date(t).toLocaleString('zh-CN', { hour12: false }) : '—');
 const fmtT = (t) => (t ? new Date(t).toLocaleTimeString('zh-CN', { hour12: false }) : '—');
@@ -77,6 +78,8 @@ function explain(c) {
     case 'wrong_group': return `扫到了别组需要的拼图（属于 ${d.owner_group || '?'} 组），没有消耗二维码`;
     case 'invalid_code': return '二维码无效，或短代码输错了';
     case 'own_piece': return '扫到了自己的二维码';
+    case 'reserve_player': return '备用卡尚未启用，请在玩家详情里启用';
+    case 'reserve_card': return '扫到了未启用的备用卡，未消耗二维码';
     case 'not_running': return `当时活动状态是「${STATUS[d.status] || '?'}」，被挡住了 → 需要先「开始」才能领取`;
     case 'stale_generation': return '玩家的手机停留在重置之前的一轮 —— 手机会自动用新一轮重试一次，通常不需要处理';
     default: return c.outcome;
@@ -185,7 +188,7 @@ async function guard(fn, okMsg) {
   try {
     const r = await fn();
     if (r && r.ok === false) {
-      const m = { UNAUTHORIZED: '登录已过期', CONFIRM_REQUIRED: '需要确认', ALREADY_COMPLETED: '游戏已完成，请先重置或撤回拼图', NOT_CLAIMED: '该拼图未被领取', ALREADY_CLAIMED: '这块拼图已经被领取', NO_PIECE: '找不到该拼图', NO_PARTICIPANT: '找不到该玩家', BAD_TEXT: '请输入文字', BAD_INPUT: '输入不合法', NO_SNAPSHOT: '找不到该快照', BAD_PASSCODE: '当前口令不正确', WEAK_PASSCODE: '新口令至少 10 位', LOCKED: '尝试过多，稍后再试' }[r.error] || r.error;
+      const m = { UNAUTHORIZED: '登录已过期', CONFIRM_REQUIRED: '需要确认', ALREADY_COMPLETED: '游戏已完成，请先重置或撤回拼图', NOT_CLAIMED: '该拼图未被领取', ALREADY_CLAIMED: '这块拼图已经被领取', NO_PIECE: '找不到该拼图', NO_PARTICIPANT: '找不到该玩家', BAD_TEXT: '请输入文字', BAD_INPUT: '输入不合法', NO_SNAPSHOT: '找不到该快照', BAD_PASSCODE: '当前口令不正确', WEAK_PASSCODE: '新口令至少 10 位', LOCKED: '尝试过多，稍后再试', RESERVE_ALREADY_LIT: '这块备用拼图已被手动点亮，请先在拼图地图里撤回，再启用', NO_OPEN_PAIR: '暂时没有可调整的未完成配对，请联系主持人安排', EVENT_CLOSED: '活动已完成或结束，暂时不能启用备用卡', INVALID_RESERVE: '备用卡状态异常，请联系技术人员', NO_PLAYER: '找不到这张卡' }[r.error] || r.error;
       toast('失败：' + m); if (r.error === 'UNAUTHORIZED') expired();
       return r;
     }
@@ -351,6 +354,7 @@ function tabMap() {
   if (sel) {
     const lit = sel.status === 'claimed';
     detail = `<div class="pdetail"><h3>拼图 ${sel.no} ${lit ? '<span class="tag ok">已点亮</span>' : '<span class="tag">未领取</span>'}</h3>
+      ${sel.reserve ? '<p class="hint">备用拼图：可由主持人手动点亮；有新朋友到场时，可在「玩家 / 排障」启用这张卡。</p>' : ''}
       <div class="kv"><span>归属组别</span><span>${esc(sel.owner_group)} 组（需要它的组）</span><span>持有人</span><span>卡号 ${esc(codes.get(sel.holder_seq))} · ${esc(sel.holder_name)}（${esc(sel.holder_group)} 组）</span>
       <span>短代码</span><span class="mono">${esc(prettyShort(sel.short_code))}</span>
       ${lit ? `<span>领取</span><span>${esc(sel.claimed_by || '主持人')} · ${fmtT(sel.claimed_at)}${sel.claimed_via === 'admin' ? '（手动）' : ''}</span>` : ''}</div>
@@ -382,7 +386,7 @@ function tabPlayers() {
   const rows = ov.participants.map((p) => {
     const on = p.age_s != null && p.age_s <= 20;
     return `<tr class="clickrow ${selPlayer === p.seq ? 'selrow' : ''}" data-player="${p.seq}"><td><span class="led ${on ? 'on' : p.age_s != null && p.age_s <= 120 ? 'warn' : 'off'}"></span>${on ? '在线' : p.age_s == null ? '未上线' : ago(p.last_seen)}</td>
-      <td>${p.seq}</td><td><strong>${esc(codes.get(p.seq))}</strong></td><td>${esc(p.name)}</td><td>${esc(p.group)}</td><td>${p.holder_piece_no ?? ''}</td><td>${p.scans}</td><td>${p.claimed_by_me}</td><td>${p.target_seq ? `<strong>${esc(codes.get(p.seq))} 找 ${esc(codes.get(p.target_seq))}</strong> <span class="muted">${esc(seatName(p.target_seq))}</span>` : ''}</td></tr>`;
+      <td>${p.seq}</td><td><strong>${esc(codes.get(p.seq))}</strong>${p.active === false ? ' <span class="tag">备用</span>' : ''}</td><td>${esc(p.name)}</td><td>${esc(p.group)}</td><td>${p.holder_piece_no ?? ''}</td><td>${p.scans}</td><td>${p.claimed_by_me}</td><td>${p.target_seq ? `<strong>${esc(codes.get(p.seq))} 找 ${esc(codes.get(p.target_seq))}</strong> <span class="muted">${esc(seatName(p.target_seq))}</span>` : p.active === false ? '备用，未参与匹配' : ''}</td></tr>`;
   }).join('');
   let drawer = '<p class="muted">点击一位玩家，查看他/她的扫码记录并排障。</p>';
   if (sel) {
@@ -390,6 +394,7 @@ function tabPlayers() {
     drawer = `<div class="drawer card" style="margin-top:14px"><h3 style="margin:0 0 4px">${esc(sel.name)} <span class="muted small">${esc(sel.group)} 组 · 卡号 ${esc(codes.get(sel.seq))}</span></h3>
       <p class="hint">${sel.age_s == null ? '从未打开过加入链接。' : `最近在线：${ago(sel.last_seen)}。`} 持有拼图 ${sel.holder_piece_no ?? '—'}；<strong>${esc(codes.get(sel.seq))} 找 ${sel.target_seq ? esc(codes.get(sel.target_seq) + (seatName(sel.target_seq) ? ' · ' + seatName(sel.target_seq) : '')) : '—'}</strong></p>
       <div class="chips"><button class="chip-btn" data-act="claimfor" data-seq="${sel.seq}">✋ 代为点亮拼图…</button>
+        ${sel.active === false ? `<button class="chip-btn" data-act="activate-reserve" data-seq="${sel.seq}">新朋友到场：启用备用卡</button>` : ''}
         <button class="chip-btn" data-act="showjoin" data-seq="${sel.seq}">显示加入二维码</button>
         <button class="chip-btn" data-copy="${esc(joinUrl(location.origin, sel.join_token))}">复制加入链接</button></div>
       <div class="eyebrow" style="margin-top:16px">Ta 最近的扫码</div>${feedRows(mine, false)}
@@ -401,6 +406,8 @@ function tabPlayers() {
   }
   return `<section class="card"><div class="bar"><div class="eyebrow" style="margin:0">玩家（点击一行）</div><span class="spacer"></span>
       <button class="btn small primary" data-csv="pairs">📊 导出 Excel 名单（卡号找卡号 + 名字找名字）</button></div>
+      <p class="hint">参与匹配 ${ov.participants.filter((p) => p.active !== false).length} 人 · 备用 ${ov.participants.filter((p) => p.active === false).length} 张 · 拼图 ${ov.pieces.length} 块。备用拼图可在「拼图地图」手动点亮。</p>
+      ${rosterNotice && rosterNotice.event === event ? `<div class="notice info" role="status"><strong>备用卡已启用，请调整两张线索卡的领取人：</strong><p>${rosterNotice.pairs.map((p) => `把 ${esc(codes.get(p.target_seq))} 的线索卡交给 ${esc(codes.get(p.seeker_seq))}`).join('；')}。</p><button class="btn ghost small" data-act="dismiss-roster">已记下</button></div>` : ''}
       <div class="scroll-x"><table><thead><tr><th>在线</th><th>#</th><th>卡号</th><th>姓名</th><th>组</th><th>持有拼图</th><th>扫码次数</th><th>已领取</th><th>谁找谁（卡号）</th></tr></thead><tbody>${rows}</tbody></table></div>${drawer}</section>`;
 }
 
@@ -412,7 +419,7 @@ function tabHints() {
   const bySeq = new Map(ov.participants.map((p) => [p.seq, p]));
   const seekers = ov.participants.filter((p) => p.target_seq && bySeq.get(p.target_seq));
   const unnamed = seekers.filter((p) => !bySeq.get(p.target_seq).name_set);
-  const n = ov.participants.length, online = ov.health ? ov.health.online_players : 0;
+  const n = seekers.length, online = ov.participants.filter((p) => p.active !== false && p.age_s != null && p.age_s <= 20).length;
   const card = (key, step, title, shows, on, extra) => `<section class="card"><div class="bar"><div class="eyebrow" style="margin:0">提示 ${step} · ${title}</div><span class="spacer"></span>
       <span class="tag ${on ? 'ok' : ''}">${on ? '已开放 ✓' : '未开放'}</span></div>
       <div class="stack" style="margin-top:10px"><p style="margin:0">${shows}</p>${extra || ''}
@@ -443,7 +450,7 @@ async function doHint(act) {
   else if (act === 'name-off') { name = false; msg = '「名字」提示已收回'; }
   else if (act === 'all-off') { code = false; name = false; msg = '提示已全部收回'; }
   else return;
-  if (act.endsWith('-on') && !await askYes(`现在向全部 ${ov.participants.length} 位玩家开放「${act === 'code-on' ? '卡号' : '名字'}」提示？`, '玩家手机几秒内就会出现这条提示，你可以随时收回。')) return;
+  if (act.endsWith('-on') && !await askYes(`现在向全部 ${ov.participants.filter((p) => p.active !== false).length} 位玩家开放「${act === 'code-on' ? '卡号' : '名字'}」提示？`, '玩家手机几秒内就会出现这条提示，你可以随时收回。')) return;
   guard(() => api.admin.setHints(token, event, code, name), msg);
 }
 
@@ -591,6 +598,15 @@ async function doRestore(id) {
 }
 async function doAct(b) {
   const act = b.dataset.act, no = Number(b.dataset.no), seq = Number(b.dataset.seq);
+  if (act === 'dismiss-roster') { rosterNotice = null; return render(); }
+  if (act === 'activate-reserve') {
+    if (!await askYes('启用这张备用卡？', '让新朋友拿这张已印好的二维码卡参加。系统会调整一组尚未完成的配对；请按结果更换两张线索卡的领取人。')) return;
+    const r = await guard(() => api.admin.activateReserve(token, event, seq), '备用卡已启用');
+    if (r && r.ok && r.changed_pairs && r.changed_pairs.length) {
+      rosterNotice = { event, pairs: r.changed_pairs }; render();
+    }
+    return;
+  }
   if (act === 'claimfor') return openClaimFor({ no: no || null, seq: seq || undefined });
   if (act === 'withdraw') { if (await askYes(`撤回拼图 ${no}？`, '大荧幕上这块区域会柔和地暗下去，可以被重新领取。')) guard(() => api.admin.pieceAction(token, event, no, 'reset', '主持人撤回'), `拼图 ${no} 已撤回`); return; }
   if (act === 'spot') return screenCmd('spotlight', { piece_no: no }, `大荧幕正在聚光拼图 ${no}`);

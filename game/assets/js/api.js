@@ -51,6 +51,7 @@ export const api = {
     logout: (t) => rpc('game_admin_logout', { p_token: t }),
     events: (t) => rpc('game_admin_events', { p_token: t }),
     overview: (t, event, limit = 300) => rpc('game_admin_overview', { p_token: t, p_event: event, p_claim_limit: limit }),
+    activateReserve: (t, event, seq) => rpc('game_admin_activate_reserve', { p_token: t, p_event: event, p_seq: seq }),
     validate: (t, event) => rpc('game_admin_validate', { p_token: t, p_event: event }),
     setStatus: (t, event, status) => rpc('game_admin_set_status', { p_token: t, p_event: event, p_status: status }),
     reset: (t, event, confirm, start = false) => rpc('game_admin_reset', { p_token: t, p_event: event, p_confirm: confirm, p_start: !!start }),

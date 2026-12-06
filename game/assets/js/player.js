@@ -46,6 +46,7 @@ const NOT_RUNNING = {
 const OUTCOME_LABEL = {
   success: '领取成功', already_claimed: '已被领取', wrong_group: '不是本组的拼图', invalid_code: '二维码无效',
   own_piece: '自己的二维码', not_running: '活动未开放', stale_generation: '新一轮已开始', admin_claim: '主持人点亮',
+  reserve_player: '备用卡尚未启用', reserve_card: '对方卡片尚未启用',
 };
 
 // ------------------------------------------------------------ boot / identity
@@ -142,8 +143,9 @@ function render() {
   if (a && a.id === 'name-input' && a.value !== a.defaultValue) return;
   const me = ps.me, mp = ps.my_piece;
   const gp = ps.group_progress;
-  const canScan = ps.status === 'running';
-  const statusNote = ps.status !== 'running' ? `<p class="notice info">${esc(NOT_RUNNING[ps.status] || '')}</p>` : '';
+  const canScan = ps.status === 'running' && me.active !== false;
+  const statusNote = me.active === false ? '<p class="notice info">这是备用卡，请联系工作人员启用后再参与寻找。</p>'
+    : ps.status !== 'running' ? `<p class="notice info">${esc(NOT_RUNNING[ps.status] || '')}</p>` : '';
   const pct = gp.needed ? Math.round((100 * gp.claimed) / gp.needed) : 0;
 
   app.innerHTML = `
@@ -161,14 +163,15 @@ function render() {
       ${nameHtml()}
     </section>
 
-    ${hintHtml()}
-    ${targetsHtml()}
+    ${me.active === false ? '' : hintHtml()}
+    ${me.active === false ? '' : targetsHtml()}
 
     <section class="card scan-card">
       ${statusNote}
       <button id="btn-scan" class="btn primary big" type="button" ${canScan ? '' : 'disabled'}>📷 扫描拼图二维码</button>
       <button id="btn-manual" class="btn ghost" type="button" ${canScan ? '' : 'disabled'}>相机不能用？输入代码</button>
       <div class="gprog" aria-label="本组进度"><div class="bar"><i style="width:${pct}%"></i></div>
+        ${gp.reserve_total ? `<p class="tiny muted">本组有 ${gp.reserve_total} 块备用拼图，由工作人员处理。</p>` : ''}
         <p class="tiny muted">${esc(me.group.name)}已领取 <strong>${gp.claimed} / ${gp.needed}</strong> · 全场 ${ps.claimed} / ${ps.total}${ps.status === 'completed' ? ' ✨ 画作完成！' : ''}</p></div>
     </section>
 
@@ -330,6 +333,7 @@ function hintHtml() {
 function targetsHtml() {
   if (Array.isArray(ps.targets)) {
     if (!ps.targets.length) {
+      if (ps.group_progress && ps.group_progress.reserve_left) return '<section class="card clue"><div class="eyebrow">你们组的拼图</div><div class="clue-text">可寻找的拼图已全部领取，备用拼图由工作人员处理。</div></section>';
       return ps.group_progress && ps.group_progress.needed
         ? '<section class="card clue"><div class="eyebrow">你们组的拼图</div><div class="clue-text">✓ 已经全部领取！等其他组完成吧。</div></section>' : '';
     }
@@ -342,6 +346,10 @@ const leftText = (n) => (n === undefined || n === null ? '' : n > 0 ? ` 你们�
 
 function describe(r) {
   switch (r.outcome) {
+    case 'reserve_player':
+      return { kind: 'info', title: '这是备用卡', text: '请联系工作人员启用这张卡，再参与寻找。' };
+    case 'reserve_card':
+      return { kind: 'info', title: '这张卡暂未启用', text: '这块备用拼图由工作人员处理，请继续寻找自己的目标。' };
     case 'success':
       return { kind: 'success', title: `获得了拼图 ${r.piece_no}！`, text: (r.completed ? '最后一块！大荧幕上的画作完整显现了。' : `大荧幕正在点亮…（${r.claimed} / ${r.total}）`) + leftText(r.group_left) };
     case 'already_claimed':
